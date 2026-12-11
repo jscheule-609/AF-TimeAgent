@@ -5,8 +5,10 @@ Reads ``closing_guidance_companies`` and ``closing_guidance_arbjournal``
 from the ``deals`` table and converts free-text strings like "Q1 2027",
 "H2 2026", "Mid-2026" into date ranges.
 
-The midpoint of the range is the guidance anchor — a floor below which
-the model should not predict close dates.
+The midpoint of the range is the guidance anchor.  It is not a floor: it
+centres the guidance track of the close-date mixture
+(scoring.distribution, weight ``track_weights.guidance``) and is the date
+step 8 compares the P50 with.
 """
 from __future__ import annotations
 
@@ -29,9 +31,8 @@ async def load_guidance_anchor(
     Returns the midpoint of the guidance date range, or None
     if guidance is unavailable or unparseable.
 
-    Uses AJ guidance preferentially (more standardized), then
-    falls back to company guidance. Takes the later of the two
-    if both are available.
+    Parses both the AJ and the company guidance.  Takes the later
+    of the two if both parse, else whichever one does.
     """
     pool = await get_pool()
     async with pool.acquire() as conn:
@@ -98,7 +99,10 @@ def parse_guidance(
       "In 2026"        → (2026-01-01, 2026-12-31)
       "By Late 2026"   → (2026-09-01, 2026-12-31)
       "Early 2026"     → (2026-01-01, 2026-04-30)
-      "4/1/2026"       → (2026-04-01, 2026-04-01)
+      "4/1/2026"       → (2026-01-01, 2026-12-31): the bare-year
+                         pattern runs before the M/D/YYYY pattern, so an
+                         explicit date is read as its year (known defect
+                         TA-08, 2026-12-11 audit)
       "12-15 months from the DMA" → announcement + 365..456
       "By Q1 2026"     → same as "Q1 2026"
     """

@@ -1,17 +1,19 @@
 """
 Step 8: Guidance Reconciliation
 
-Compares the model's independent timeline estimate to company/AJ
-guidance.  Instead of forcing the timeline to match guidance, this
-step **diagnoses** why they differ and either:
+Compares the model's P50 to company/AJ guidance.  The P50 is not
+independent of guidance: the close-date mixture it is read from already
+contains a guidance track (scoring.distribution, default weight 0.40;
+known defect TA-07, 2026-12-11 audit).  This step **diagnoses** why the
+two differ and either:
 
   - Adjusts specific components (pre-notification, second request
     risk, PUC timelines) when the gap can be explained
   - Flags unexplained discrepancies for investigation — these may
     be opportunities (model faster) or missed risks (model slower)
 
-The model's P50/P75/P90 remain model-driven.  Adjustments only
-modify individual milestone dates, not the headline numbers.
+This step never changes P50/P75/P90.  Adjustments only modify
+individual milestone dates, not the headline numbers.
 """
 from __future__ import annotations
 

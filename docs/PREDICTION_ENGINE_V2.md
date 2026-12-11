@@ -154,7 +154,8 @@ on MARS before this code deploys):
 - Track weights are hand-set defaults; grid-search them against the
   backtest once enough scored predictions accumulate.
 - ~~`update_prediction_actuals` still needs a scheduled job~~ — done.
-  Two house-mars crons now run against MARS:
+  Two house-mars crons are meant to run against MARS. They live in the
+  VPS crontab; no schedule is defined in this repo:
   - `scripts.score_predictions --apply --rescore`, Sundays 06:30 UTC,
     writes actuals and errors for every unscored row of a closed deal.
     A prediction dated after the close gets actuals only and never

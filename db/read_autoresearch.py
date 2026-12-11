@@ -1,9 +1,11 @@
 """
-Read autoresearch-populated data from MARS v2.
+Read deal facts from MARS v2.
 
-These functions query tables that AF-ARB_AUTORESEARCH writes to
-and return AF-TimeAgent Pydantic models. TimeAgent NEVER writes
-to these tables — it only reads.
+These functions query tables filled by the AF-AJ journal parser,
+AF-ARB_AUTORESEARCH and its filing review, and return AF-TimeAgent
+Pydantic models.  No ``source`` column is read, so the functions do not
+know which writer a row came from.  TimeAgent NEVER writes to these
+tables — it only reads.
 
 v2 migration (2026-04-12):
   - break_fees → deal_break_fees  (fee_direction replaces party+fee_type)
@@ -378,8 +380,11 @@ async def load_regulatory_flags_from_mars(
 ) -> dict[str, bool]:
     """Load jurisdiction applicability flags from MARS v2.
 
-    Queries regulatory_reviews — if a row exists for a jurisdiction,
-    the jurisdiction is applicable.
+    Queries regulatory_reviews — a row whose review_status is anything
+    but 'not_filed' marks its jurisdiction as applicable.  review_family
+    is not read.  The writers use 'not_filed' for "required, not yet
+    seen" and 'not_applicable' for "not required", so this test is wrong
+    in both directions (known defect TA-01, 2026-12-11 audit).
 
     Returns dict like {"HSR": True, "EC": True}.
     Empty dict if no regulatory reviews populated.

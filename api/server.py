@@ -6,7 +6,7 @@ Endpoints:
                                (?trigger=mcp when called by AF-MARS-MCP)
   POST /predict/batch        — predict N most recent active deals
   GET  /results/{deal_pk}    — latest prediction (v_latest_timing_prediction)
-  GET  /results/active       — all active deals with their latest prediction
+  GET  /results/active       — latest prediction of every active deal that has one
   GET  /health               — service health check
   GET  /health/db            — database connectivity
 
