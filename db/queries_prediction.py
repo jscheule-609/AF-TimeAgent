@@ -64,8 +64,9 @@ _INSERT_PREDICTION = """
 """
 
 
-async def store_prediction(prediction: dict) -> str:
-    """Append a prediction row.  Returns the stored prediction_id.
+async def store_prediction(prediction: dict) -> Optional[str]:
+    """Append a prediction row.  Returns the stored prediction_id, or None
+    when the INSERT returned no row (nothing was written).
 
     Plain INSERT, no ON CONFLICT: a re-prediction of a deal is a new row
     with its own ``prediction_id`` (the caller generates one per run).
@@ -117,7 +118,9 @@ async def store_prediction(prediction: dict) -> str:
             json.dumps(snapshot_ref, default=_json_serial)
             if snapshot_ref is not None else None,
         )
-        return row["prediction_id"]
+        # No row back = nothing inserted (a BEFORE trigger returning NULL
+        # does this without raising); the caller treats None as a failure.
+        return row["prediction_id"] if row else None
 
 
 async def get_prediction(prediction_id: str) -> Optional[dict]:

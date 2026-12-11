@@ -20,6 +20,7 @@ from pipeline.step6_timeline import assemble_timeline
 from pipeline.step7_prediction_log import (
     build_input_snapshot_ref,
     log_prediction,
+    PredictionNotStoredError,
 )
 
 logger = logging.getLogger(__name__)
@@ -174,7 +175,9 @@ async def run_backtest_deal(
     report.overlap_severity = overlap_assessment.overlap_severity
     report.comparable_deals_used = total_comps
 
-    # Log prediction (non-fatal).  Append-only: a new row per run.
+    # Log prediction.  Append-only: a new row per run.  With persistence
+    # on, a row that was not written fails this deal (TA-02); run with
+    # --no-persist to backtest without writing.
     if not no_persist:
         try:
             snapshot_ref = build_input_snapshot_ref(
@@ -191,7 +194,10 @@ async def run_backtest_deal(
             await log_prediction(
                 report, exclude_deal_pk, input_snapshot_ref=snapshot_ref,
             )
+        except PredictionNotStoredError:
+            raise
         except Exception as e:
-            logger.warning(f"Prediction logging failed: {e}")
+            logger.error(f"Prediction logging failed: {e}")
+            raise PredictionNotStoredError(str(e), report=report) from e
 
     return report

@@ -3,7 +3,10 @@ AF-TimeAgent API Server.
 
 Endpoints:
   POST /predict/{deal_pk}    — run timing prediction for a deal
-                               (?trigger=mcp when called by AF-MARS-MCP)
+                               (?trigger=mcp when called by AF-MARS-MCP);
+                               200 only when the timing_predictions row
+                               was written, else 500 with
+                               detail.error = "prediction_not_stored"
   POST /predict/batch        — predict N most recent active deals
   GET  /results/{deal_pk}    — latest prediction (v_latest_timing_prediction)
   GET  /results/active       — latest prediction of every active deal that has one
@@ -175,12 +178,13 @@ async def predict_batch(count: int = 20, trigger: str = "api"):
         )
 
     results = []
-    failed = 0
+    failures = []
     for row in rows:
         try:
             report, elapsed = await _run_pipeline(
                 row["deal_pk"]
             )
+            _require_stored(report, row["deal_pk"])
             results.append(
                 _report_to_result(report, elapsed, row["deal_pk"])
             )
@@ -188,13 +192,23 @@ async def predict_batch(count: int = 20, trigger: str = "api"):
             logger.error(
                 f"Batch failed on {row['deal_pk']}: {e}"
             )
-            failed += 1
+            failures.append({
+                "deal_pk": row["deal_pk"],
+                "error": _failure_kind(e),
+                "message": str(e)[:300],
+            })
 
+    # "evaluated" counts deals whose row was written; a forecast that was
+    # computed but not stored is in "failures" (error = prediction_not_stored).
     return {
         "evaluated": len(results),
-        "failed": failed,
+        "failed": len(failures),
+        "not_stored": sum(
+            1 for f in failures if f["error"] == _NOT_STORED
+        ),
         "run_id": run_id,
         "results": [r.model_dump() for r in results],
+        "failures": failures,
     }
 
 
@@ -207,10 +221,21 @@ async def predict_deal(deal_pk: int, trigger: str = "api"):
 
     try:
         report, elapsed = await _run_pipeline(deal_pk)
+        _require_stored(report, deal_pk)
     except ValueError as e:
         raise HTTPException(404, str(e))
     except Exception as e:
         logger.error(f"Prediction failed for {deal_pk}: {e}")
+        if _failure_kind(e) == _NOT_STORED:
+            # Computed but not written: never a 200 with a null
+            # prediction_id.  The MCP trigger tool turns any status >= 400
+            # into a tool error carrying this detail.
+            raise HTTPException(500, {
+                "error": _NOT_STORED,
+                "deal_pk": deal_pk,
+                "run_id": current_run_id(),
+                "message": str(e),
+            })
         raise HTTPException(500, f"Prediction failed: {e}")
 
     return _report_to_result(report, elapsed, deal_pk)
@@ -350,6 +375,26 @@ async def health_db():
 
 
 # ── Pipeline Runner ───────────────────────────────────────
+
+_NOT_STORED = "prediction_not_stored"
+
+
+def _require_stored(report, deal_pk: int) -> None:
+    """A report with no prediction_id has no timing_predictions row."""
+    if not getattr(report, "prediction_id", None):
+        from pipeline.step7_prediction_log import PredictionNotStoredError
+        raise PredictionNotStoredError(
+            f"deal_pk={deal_pk}: the pipeline returned no prediction_id",
+            report=report,
+        )
+
+
+def _failure_kind(exc: Exception) -> str:
+    """prediction_not_stored (the write failed) or pipeline_error."""
+    from pipeline.step7_prediction_log import PredictionNotStoredError
+    if isinstance(exc, PredictionNotStoredError):
+        return _NOT_STORED
+    return "pipeline_error"
 
 async def _run_pipeline(deal_pk: int):
     """Run the timing pipeline and return (report, elapsed)."""
@@ -493,6 +538,7 @@ async def _auto_predict(deal_pk: int):
     logger.info(f"Auto-predicting deal_pk={deal_pk} run_id={run_id}")
     try:
         report, elapsed = await _run_pipeline(deal_pk)
+        _require_stored(report, deal_pk)
         logger.info(
             f"Auto-prediction complete: deal_pk={deal_pk} "
             f"elapsed={elapsed:.1f}s run_id={run_id}"
