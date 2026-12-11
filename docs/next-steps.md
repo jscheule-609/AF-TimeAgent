@@ -1,5 +1,10 @@
 # AF-TimeAgent: Next Steps
 
+> **Historical (2026-04-01). Not current.** Item 3 (prediction logging
+> serialization) has since been fixed in `db/queries_prediction.py`, and
+> item 7 was run (`backtest_results/`). For the current state and open
+> defects see `README.md`.
+
 Status as of 2026-04-01 (updated from 2026-03-26 after audit fix pass).
 
 ---

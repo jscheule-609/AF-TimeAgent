@@ -1,6 +1,8 @@
-"""AF-TimeAgent health endpoints.
+"""AF-TimeAgent health endpoints (stand-alone app).
 
-Run with: uvicorn api.health:app --port 8091
+Not what the container runs: the deployed service is api.server:app on
+port 8004, which has its own /health and /health/db.  To run this one:
+uvicorn api.health:app --port 8091
 """
 from __future__ import annotations
 
