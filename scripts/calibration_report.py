@@ -31,7 +31,9 @@ from db.queries_comparables import D2_COHORT_FILTER
 
 # D2 / migration 046: every closed-deal population below (rates and the HSR
 # duration) carries D2_COHORT_FILTER; the EC / CMA duration queries read
-# regulatory_reviews alone and are outcome-agnostic.
+# regulatory_reviews alone and are outcome-agnostic.  Every query keeps only
+# reviews seen to run (db.review_status): neither 'not_filed' nor
+# 'not_applicable'.
 
 
 @dataclass
@@ -78,7 +80,7 @@ async def compute_hsr_stats(pool) -> Dict[str, Any]:
         JOIN regulatory_reviews rr
             ON d.deal_pk = rr.deal_pk
             AND rr.jurisdiction_code = 'US'
-            AND rr.review_status != 'not_filed'
+            AND rr.review_status NOT IN ('not_filed', 'not_applicable')
         WHERE d.deal_outcome = 'Closed'
           {D2_COHORT_FILTER}
     """
@@ -95,7 +97,7 @@ async def compute_hsr_stats(pool) -> Dict[str, Any]:
         JOIN regulatory_reviews rr
             ON d.deal_pk = rr.deal_pk
             AND rr.jurisdiction_code = 'US'
-            AND rr.review_status != 'not_filed'
+            AND rr.review_status NOT IN ('not_filed', 'not_applicable')
         WHERE d.deal_outcome = 'Closed'
           {D2_COHORT_FILTER}
         GROUP BY d.gics_sector
@@ -122,7 +124,7 @@ async def compute_hsr_stats(pool) -> Dict[str, Any]:
             JOIN regulatory_reviews rr
                 ON d.deal_pk = rr.deal_pk
                 AND rr.jurisdiction_code = 'US'
-                AND rr.review_status != 'not_filed'
+                AND rr.review_status NOT IN ('not_filed', 'not_applicable')
             WHERE d.deal_outcome = 'Closed'
               {D2_COHORT_FILTER}
               AND rr.filing_date IS NOT NULL
@@ -166,7 +168,7 @@ async def compute_ec_stats(pool) -> Dict[str, Any]:
         JOIN regulatory_reviews rr
             ON d.deal_pk = rr.deal_pk
             AND rr.jurisdiction_code = 'EU'
-            AND rr.review_status != 'not_filed'
+            AND rr.review_status NOT IN ('not_filed', 'not_applicable')
         WHERE d.deal_outcome = 'Closed'
           {D2_COHORT_FILTER}
     """
@@ -185,7 +187,7 @@ async def compute_ec_stats(pool) -> Dict[str, Any]:
             ) AS p90
         FROM regulatory_reviews rr
         WHERE rr.jurisdiction_code = 'EU'
-          AND rr.review_status != 'not_filed'
+          AND rr.review_status NOT IN ('not_filed', 'not_applicable')
           AND rr.filing_date IS NOT NULL
           AND rr.clearance_date IS NOT NULL
           AND rr.phase_2_start_date IS NULL
@@ -208,7 +210,7 @@ async def compute_ec_stats(pool) -> Dict[str, Any]:
             ) AS p90
         FROM regulatory_reviews rr
         WHERE rr.jurisdiction_code = 'EU'
-          AND rr.review_status != 'not_filed'
+          AND rr.review_status NOT IN ('not_filed', 'not_applicable')
           AND rr.phase_2_start_date IS NOT NULL
           AND rr.clearance_date IS NOT NULL
           AND rr.clearance_date >= rr.phase_2_start_date
@@ -252,7 +254,7 @@ async def compute_cma_stats(pool) -> Dict[str, Any]:
         JOIN regulatory_reviews rr
             ON d.deal_pk = rr.deal_pk
             AND rr.jurisdiction_code = 'GB'
-            AND rr.review_status != 'not_filed'
+            AND rr.review_status NOT IN ('not_filed', 'not_applicable')
         WHERE d.deal_outcome = 'Closed'
           {D2_COHORT_FILTER}
     """
@@ -271,7 +273,7 @@ async def compute_cma_stats(pool) -> Dict[str, Any]:
             ) AS p90
         FROM regulatory_reviews rr
         WHERE rr.jurisdiction_code = 'GB'
-          AND rr.review_status != 'not_filed'
+          AND rr.review_status NOT IN ('not_filed', 'not_applicable')
           AND rr.filing_date IS NOT NULL
           AND rr.clearance_date IS NOT NULL
           AND rr.clearance_date >= rr.filing_date
@@ -310,7 +312,7 @@ async def compute_samr_stats(pool) -> Dict[str, Any]:
         FROM regulatory_reviews rr
         JOIN deals d ON rr.deal_pk = d.deal_pk
         WHERE rr.jurisdiction_code = 'CN'
-          AND rr.review_status != 'not_filed'
+          AND rr.review_status NOT IN ('not_filed', 'not_applicable')
           AND d.deal_outcome = 'Closed'
           {D2_COHORT_FILTER}
     """
@@ -338,7 +340,7 @@ async def compute_cfius_stats(pool) -> Dict[str, Any]:
         FROM regulatory_reviews rr
         JOIN deals d ON rr.deal_pk = d.deal_pk
         WHERE rr.jurisdiction_code = 'CFIUS'
-          AND rr.review_status != 'not_filed'
+          AND rr.review_status NOT IN ('not_filed', 'not_applicable')
           AND d.deal_outcome = 'Closed'
           {D2_COHORT_FILTER}
     """

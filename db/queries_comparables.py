@@ -10,27 +10,31 @@ from db.connection import get_pool
 
 
 # ── v2 JOINs ────────────────────────────────────────────────
+# A comparable's review counts only when it was seen to run: 'not_filed'
+# (on a closed deal a pre-2026-10-20 placeholder, or a required review
+# with no filing, phase or outcome recorded) and 'not_applicable'
+# (explicitly not required) are both left out.  See db.review_status.
 _REGULATORY_JOINS = """
 LEFT JOIN regulatory_reviews rr_us
     ON d.deal_pk = rr_us.deal_pk
     AND rr_us.jurisdiction_code = 'US'
-    AND rr_us.review_status != 'not_filed'
+    AND rr_us.review_status NOT IN ('not_filed', 'not_applicable')
 LEFT JOIN regulatory_reviews rr_eu
     ON d.deal_pk = rr_eu.deal_pk
     AND rr_eu.jurisdiction_code = 'EU'
-    AND rr_eu.review_status != 'not_filed'
+    AND rr_eu.review_status NOT IN ('not_filed', 'not_applicable')
 LEFT JOIN regulatory_reviews rr_cn
     ON d.deal_pk = rr_cn.deal_pk
     AND rr_cn.jurisdiction_code = 'CN'
-    AND rr_cn.review_status != 'not_filed'
+    AND rr_cn.review_status NOT IN ('not_filed', 'not_applicable')
 LEFT JOIN regulatory_reviews rr_gb
     ON d.deal_pk = rr_gb.deal_pk
     AND rr_gb.jurisdiction_code = 'GB'
-    AND rr_gb.review_status != 'not_filed'
+    AND rr_gb.review_status NOT IN ('not_filed', 'not_applicable')
 LEFT JOIN regulatory_reviews rr_cfius
     ON d.deal_pk = rr_cfius.deal_pk
     AND rr_cfius.jurisdiction_code = 'CFIUS'
-    AND rr_cfius.review_status != 'not_filed'
+    AND rr_cfius.review_status NOT IN ('not_filed', 'not_applicable')
 LEFT JOIN deal_competitive_analysis dca ON d.deal_pk = dca.deal_pk
 -- OQ-N20: v1 deal_dma_terms.long_stop_date/extended -> v2 odm.outside_date/extended
 LEFT JOIN deal_outside_date_mechanics dma ON d.deal_pk = dma.deal_pk

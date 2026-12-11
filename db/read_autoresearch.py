@@ -3,8 +3,10 @@ Read deal facts from MARS v2.
 
 These functions query tables filled by the AF-AJ journal parser,
 AF-ARB_AUTORESEARCH and its filing review, and return AF-TimeAgent
-Pydantic models.  No ``source`` column is read, so the functions do not
-know which writer a row came from.  TimeAgent NEVER writes to these
+Pydantic models.  The only ``source`` column read is
+``regulatory_reviews.source`` (a ``not_filed`` review from a filing is a
+required review, see ``db.review_status``); otherwise the functions do
+not know which writer a row came from.  TimeAgent NEVER writes to these
 tables — it only reads.
 
 v2 migration (2026-04-12):
@@ -18,6 +20,9 @@ from datetime import date, timedelta
 from typing import Optional
 
 from db.connection import get_pool
+from db.review_status import (
+    LIVE_REVIEWS_SQL, is_unfiled_required, review_applies,
+)
 from models.deal import (
     DealParameters, DealStructure, classify_buyer_type,
 )
@@ -45,6 +50,18 @@ _JURISDICTION_CODE_MAP = {
     "GB": "CMA",
     "CN": "SAMR",
     "CFIUS": "CFIUS",
+}
+
+# The review family each mapped code's state machine models.  Read only
+# for unfiled required reviews (TA-01), so that admitting them does not
+# start, say, a CMA merger review for a GB foreign-investment (NSIA) row.
+# Rows past not_filed are still mapped by code alone (TA-03, open).
+_MODELLED_FAMILY = {
+    "US": "antitrust",
+    "EU": "antitrust",
+    "GB": "antitrust",
+    "CN": "antitrust",
+    "CFIUS": "foreign_investment",
 }
 
 
@@ -342,13 +359,7 @@ async def load_press_release_data_from_mars(
             return None
 
         # Get jurisdictions from regulatory_reviews
-        jur_rows = await conn.fetch(
-            "SELECT jurisdiction_code "
-            "FROM regulatory_reviews "
-            "WHERE deal_pk = $1 "
-            "AND review_status != 'not_filed'",
-            deal_pk,
-        )
+        jur_rows = await _applicable_review_rows(conn, deal_pk)
 
     # Map jurisdiction_code → TimeAgent names
     jurisdictions = []
@@ -375,33 +386,61 @@ async def load_press_release_data_from_mars(
 # Regulatory jurisdiction flags from MARS
 # ------------------------------------------------------------------
 
+async def _applicable_review_rows(conn, deal_pk: int) -> list:
+    """The deal's regulatory_reviews rows that make a jurisdiction a
+    requirement (``db.review_status.review_applies``): every status but
+    ``not_applicable``, and ``not_filed`` only with evidence that the
+    review is required and, for the five mapped codes, only in the
+    family the code's state machine models (``_MODELLED_FAMILY``)."""
+    rows = await conn.fetch(LIVE_REVIEWS_SQL, deal_pk)
+    kept = []
+    for r in rows:
+        if not review_applies(r):
+            continue
+        family = _MODELLED_FAMILY.get(r["jurisdiction_code"])
+        if (is_unfiled_required(r) and family
+                and r["review_family"] != family):
+            continue
+        kept.append(r)
+    return kept
+
+
 async def load_regulatory_flags_from_mars(
     deal_pk: int,
 ) -> dict[str, bool]:
     """Load jurisdiction applicability flags from MARS v2.
 
-    Queries regulatory_reviews — a row whose review_status is anything
-    but 'not_filed' marks its jurisdiction as applicable.  review_family
-    is not read.  The writers use 'not_filed' for "required, not yet
-    seen" and 'not_applicable' for "not required", so this test is wrong
-    in both directions (known defect TA-01, 2026-12-11 audit).
+    A regulatory_reviews row marks its jurisdiction as applicable unless
+    it is ``not_applicable`` (explicitly not required) or an evidence-free
+    ``not_filed`` placeholder; a ``not_filed`` row with evidence is a
+    required review nobody has filed yet and counts (see
+    ``db.review_status``).  The state machines start every review in
+    their own ``not_filed`` state at the announcement date and do not read
+    the row's dates, so an unfiled review is simulated like any other:
+    filing lag, then the review.  review_family is read for unfiled
+    reviews only (``_MODELLED_FAMILY``); for the rest it is not (TA-03).
 
     Returns dict like {"HSR": True, "EC": True}.
-    Empty dict if no regulatory reviews populated.
+    Empty dict if no regulatory reviews apply.
     """
     pool = await get_pool()
     async with pool.acquire() as conn:
-        rows = await conn.fetch(
-            "SELECT jurisdiction_code FROM regulatory_reviews "
-            "WHERE deal_pk = $1 AND review_status != 'not_filed'",
-            deal_pk,
-        )
+        rows = await _applicable_review_rows(conn, deal_pk)
 
     flags: dict[str, bool] = {}
+    unfiled: list[str] = []
     for r in rows:
         code = r["jurisdiction_code"]
         mapped = _JURISDICTION_CODE_MAP.get(code)
         if mapped:
             flags[mapped] = True
+            if is_unfiled_required(r) and mapped not in unfiled:
+                unfiled.append(mapped)
+
+    if unfiled:
+        logger.info(
+            "deal_pk=%s: required reviews not yet filed: %s",
+            deal_pk, unfiled,
+        )
 
     return flags
