@@ -195,7 +195,7 @@ async def test_batch_run_one_run_id_for_the_batch(monkeypatch, capsys):
             target="Target", p50_close_date=date(2027, 1, 1),
             p75_close_date=date(2027, 2, 1), critical_path_jurisdiction="HSR",
             guidance_reconciliation=None, comparable_deals_used=3,
-            risk_flags=[],
+            risk_flags=[], prediction_id="pid",
         )
     monkeypatch.setattr(batch_run, "run_timing_estimation", _est)
     monkeypatch.setattr(batch_run, "close_pool", AsyncMock())
@@ -204,11 +204,11 @@ async def test_batch_run_one_run_id_for_the_batch(monkeypatch, capsys):
     monkeypatch.setattr(batch_run, "get_pool",
                         AsyncMock(return_value=_pool(fetch=deals)))
 
-    await batch_run.main(quiet=True)
+    assert await batch_run.main(quiet=True) == 0
 
     assert len(seen) == 2 and len({c for c in seen}) == 1
     trigger, run_id = seen[0]
     assert trigger == "batch" and run_id.startswith("batch-")
     out = capsys.readouterr().out
-    assert "2/2 ok, 0 failed, 1 no-ticker" in out
+    assert "2/2 ok, 0 failed, 0 not-stored, 1 no-ticker" in out
     assert f"run_id={run_id}" in out

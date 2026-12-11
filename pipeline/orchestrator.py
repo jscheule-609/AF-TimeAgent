@@ -18,6 +18,7 @@ from pipeline.step6_timeline import assemble_timeline
 from pipeline.step7_prediction_log import (
     build_input_snapshot_ref,
     log_prediction,
+    PredictionNotStoredError,
 )
 
 logger = logging.getLogger(__name__)
@@ -253,8 +254,10 @@ async def run_timing_estimation(
                 f"Guidance reconciliation failed: {e}"
             )
 
-    # Log prediction (non-fatal if it fails).  Append-only: a new row
-    # per run, with a reference to the inputs it was computed from.
+    # Log prediction.  Append-only: a new row per run, with a reference
+    # to the inputs it was computed from.  A row that was not written is a
+    # failed run (TA-02): PredictionNotStoredError reaches the entry point
+    # (API -> HTTP 500, batch_run -> FAIL + exit 1, listener -> error log).
     try:
         snapshot_ref = build_input_snapshot_ref(
             report,
@@ -275,8 +278,11 @@ async def run_timing_estimation(
             report, deal_params.mars_deal_pk,
             input_snapshot_ref=snapshot_ref,
         )
+    except PredictionNotStoredError:
+        raise
     except Exception as e:
-        logger.warning(f"Prediction logging failed (non-fatal): {e}")
+        logger.error(f"Prediction logging failed: {e}")
+        raise PredictionNotStoredError(str(e), report=report) from e
 
     logger.info(
         f"Pipeline complete — P50: {report.p50_close_date}, "
