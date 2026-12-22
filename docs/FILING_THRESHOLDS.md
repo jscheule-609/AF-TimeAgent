@@ -35,8 +35,8 @@ against reviews confirmed by a stated date, a filing or the journal:
 | `met` | 12 of 16 | 1 of 1 | 1 of 4 |
 | `likely` | 12 of 14 | 13 of 18 | 2 of 21 |
 | `unlikely` | 0 of 3 | 3 of 13 | 6 of 21 |
-| `not_met` | 1 of 60 | 0 of 53 | 2 of 42 |
-| `unknown` | 5 of 61 | 3 of 69 | 1 of 68 |
+| `not_met` | 1 of 61 | 0 of 54 | 2 of 42 |
+| `unknown` | 5 of 61 | 3 of 69 | 1 of 69 |
 
 The previous check, given the same figures, flagged 6 of the 30 EC and 2 of the 20 SAMR
 reviews. It compared US dollars with euro thresholds, used the pre-2024 SAMR thresholds for

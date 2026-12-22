@@ -94,7 +94,7 @@ def test_cma_looks_at_the_target_only():
 
 def test_named_countries_without_home_are_a_regional_table():
     sales = regional_sales(report(5, OTHER_COUNTRY=4, OTHER=1), ANNOUNCED)
-    assert sales.has_regions and sales.eu.high < 2
+    assert sales.has_regions and sales.eu.high == pytest.approx(1e9)
 
 
 def test_other_only_rows_are_not_a_regional_table():
