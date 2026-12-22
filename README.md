@@ -147,6 +147,7 @@ On the VPS the values come from `/root/af-deploy/secrets.env` through
 | `TIMEAGENT_AUTOPREDICT_MAX_AGE_DAYS` | `120` | Listener age gate. The deploy script does not pass it, so the container uses 120. |
 | `SEC_USER_AGENT` | empty | Required by the deploy script; used by AF-SECAPI. |
 | `MAX_COMPARABLES_PER_GROUP` / `COMPARABLE_LOOKBACK_YEARS` / `TIME_WEIGHT_HALF_LIFE_MONTHS` | `15` / `5` / `24` | Comparable selection. |
+| `HSR_SIZE_WEIGHT` | `0` | Weight of deal size in the US second-request rate; `0` is off, `0.5` is the tested value (`docs/DEAL_SIZE_SECOND_REQUEST.md`). The deploy script does not pass it. |
 | `GITHUB_PAT` | none | Build time only, to install AF-SECAPI. |
 
 `config/calibration.json` holds the fitted duration model, guidance residuals, track

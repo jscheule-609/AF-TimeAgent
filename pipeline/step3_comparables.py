@@ -96,6 +96,15 @@ async def find_comparables(
     return groups
 
 
+def _has_product_overlap(level: str | None) -> bool:
+    """True for an assessed overlap (LIMITED / MODERATE / SIGNIFICANT).
+
+    The column is a NONE | LIMITED | MODERATE | SIGNIFICANT vocabulary, so a
+    truthiness test would count an explicit "NONE" as overlap.
+    """
+    return (level or "").strip().upper() not in ("", "NONE")
+
+
 def _row_to_comparable(row: dict, source: ComparableSource) -> ComparableDeal:
     """Convert a MARS database row to a ComparableDeal model."""
     # Build jurisdictions list
@@ -136,7 +145,7 @@ def _row_to_comparable(row: dict, source: ComparableSource) -> ComparableDeal:
         had_second_request=bool(row.get("has_second_request")),
         had_ec_phase_2=row.get("phase_2_date") is not None,
         had_cma_phase_2=row.get("cma_phase_2_outcome") is not None,
-        horizontal_overlap=bool(row.get("product_market_overlap")),
+        horizontal_overlap=_has_product_overlap(row.get("product_market_overlap")),
         remedy_required=row.get("remedy_feasibility") is not None,
         remedy_type=row.get("remedy_feasibility"),
         source=source,
