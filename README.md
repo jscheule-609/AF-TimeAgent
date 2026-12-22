@@ -76,6 +76,7 @@ distribution.
 | `deal_parties`, `party_entities` | names, tickers, party type, domicile |
 | `regulatory_reviews` | which jurisdictions apply (by `jurisdiction_code` and `review_status`); review history of comparable deals |
 | `deal_conditions` | further required approvals, by condition name |
+| `deal_annual_reports`, `company_annual_reports`, `company_revenue_breakdown` | regional sales of both parties, for the EC, SAMR and CMA filing thresholds (`docs/FILING_THRESHOLDS.md`; AF-AJ migration 070, step skipped while absent) |
 | `deal_milestones` | observed `antitrust_filing`, `antitrust_clearance`, `shareholder_vote` dates on the deal; milestone intervals of comparables |
 | `deal_outside_date_mechanics`, `deal_protections`, `deal_break_fees` | outside date, efforts standard, ticking fee, fees |
 | `deal_competitive_analysis` | overlap level and risk rating |
@@ -147,6 +148,7 @@ On the VPS the values come from `/root/af-deploy/secrets.env` through
 | `TIMEAGENT_AUTOPREDICT_MAX_AGE_DAYS` | `120` | Listener age gate. The deploy script does not pass it, so the container uses 120. |
 | `SEC_USER_AGENT` | empty | Required by the deploy script; used by AF-SECAPI. |
 | `MAX_COMPARABLES_PER_GROUP` / `COMPARABLE_LOOKBACK_YEARS` / `TIME_WEIGHT_HALF_LIFE_MONTHS` | `15` / `5` / `24` | Comparable selection. |
+| `HSR_SIZE_WEIGHT` | `0` | Weight of deal size in the US second-request rate; `0` is off, `0.5` is the tested value (`docs/DEAL_SIZE_SECOND_REQUEST.md`). The deploy script does not pass it. |
 | `GITHUB_PAT` | none | Build time only, to install AF-SECAPI. |
 
 `config/calibration.json` holds the fitted duration model, guidance residuals, track
@@ -161,11 +163,11 @@ weights and base rates. It is a committed file produced by `scripts/fit_model.py
 | `pipeline/` | Orchestrator and the numbered steps |
 | `db/` | Connection pool, writer attribution, queries |
 | `state_machines/` | Per-jurisdiction review models |
-| `scoring/` | Monte Carlo distribution, duration model, similarity, climate |
+| `scoring/` | EC, SAMR and CMA filing thresholds, Monte Carlo distribution, duration model, similarity, climate |
 | `parsers/` | LLM extraction of press releases, 10-Ks and merger agreements |
 | `models/`, `output/`, `config/` | Data models, report rendering, settings and calibration |
 | `scripts/` | Batch, scoring, backtest, fitting and deploy scripts |
-| `docs/` | Engine notes (`PREDICTION_ENGINE_V2.md`, `REGULATORY_APPLICABILITY.md`) |
+| `docs/` | Engine notes (`PREDICTION_ENGINE_V2.md`, `REGULATORY_APPLICABILITY.md`, `FILING_THRESHOLDS.md`) |
 | `tests/` | Unit tests; none needs a database |
 
 ## Tests

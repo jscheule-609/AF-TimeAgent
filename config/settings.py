@@ -34,6 +34,9 @@ class Settings(BaseSettings):
     comparable_lookback_years: int = 5
     time_weight_half_life_months: int = 24
     default_confidence_threshold: float = 0.6
+    # Weight of deal size in the HSR second-request base rate (0 = off;
+    # 0.5 = the tested value, docs/DEAL_SIZE_SECOND_REQUEST.md).
+    hsr_size_weight: float = 0.0
 
     class Config:
         env_file = ".env"

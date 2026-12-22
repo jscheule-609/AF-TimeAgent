@@ -11,7 +11,8 @@ consumes:
      time (pipeline.step2b_guidance_anchor.parse_guidance)
   3. Lognormal AFT model — log-OLS of timeline_days on deal
      covariates (feature contract shared with scoring.aft)
-  4. Default track mixture weights (if not already present)
+  4. HSR second-request rate by deal size (scoring.deal_size)
+  5. Default track mixture weights (if not already present)
 
 Usage:
     python -m scripts.fit_model                      # fit on all closed deals
@@ -34,6 +35,7 @@ from db.connection import get_pool, close_pool
 from db.queries_comparables import D2_COHORT_FILTER
 from pipeline.step2b_guidance_anchor import parse_guidance
 from scoring.aft import build_features
+from scoring.deal_size import fit_size_model
 
 _CAL_PATH = Path(__file__).resolve().parent.parent / "config" / "calibration.json"
 
@@ -64,6 +66,36 @@ async def fetch_closed_deals(pool, cutoff: date | None) -> list[dict]:
     params = []
     if cutoff:
         sql += " AND d.date_announced < $1"
+        params.append(cutoff)
+    async with pool.acquire() as conn:
+        rows = await conn.fetch(sql, *params)
+    return [dict(r) for r in rows]
+
+
+async def fetch_second_request_deals(pool, cutoff: date | None) -> list[dict]:
+    """One row per finished deal with a US antitrust review seen to run."""
+    sql = f"""
+        SELECT d.deal_pk, d.deal_value_usd, rr.has_second_request
+        FROM deals d
+        JOIN (
+            SELECT deal_pk,
+                   bool_or(phase_2_start_date IS NOT NULL) AS has_second_request
+            FROM regulatory_reviews
+            WHERE jurisdiction_code = 'US'
+              AND review_family = 'antitrust'
+              AND review_status NOT IN ('not_filed', 'not_applicable')
+            GROUP BY deal_pk
+        ) rr ON rr.deal_pk = d.deal_pk
+        WHERE d.deal_outcome IN ('Closed', 'Terminated')
+          AND COALESCE(d.is_ma_deal, TRUE)
+          AND d.date_announced >= DATE '2004-01-01'
+          AND d.deal_value_usd > 0
+          {D2_COHORT_FILTER}
+    """
+    params = []
+    if cutoff:
+        # Finished, not just announced, before the cutoff
+        sql += " AND d.date_announced < $1 AND d.actual_completion_date < $1"
         params.append(cutoff)
     async with pool.acquire() as conn:
         rows = await conn.fetch(sql, *params)
@@ -194,11 +226,20 @@ async def run(cutoff: date | None) -> dict:
     else:
         print("AFT model: insufficient data, skipped")
 
+    size_model = fit_size_model(await fetch_second_request_deals(pool, cutoff))
+    if size_model:
+        print(f"Second-request size model: n={size_model['n']} "
+              f"({size_model['second_requests']} second requests)")
+    else:
+        print("Second-request size model: insufficient data, skipped")
+
     # Regulatory rates + cleaned durations (report closes the pool)
     from scripts.calibration_report import generate_report
     reg = await generate_report()
 
     cal = dict(reg)
+    if size_model:
+        cal["hsr"]["size_model"] = size_model
     if guidance:
         cal["guidance"] = guidance
     if aft:
