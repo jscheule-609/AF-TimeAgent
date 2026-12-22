@@ -5,7 +5,7 @@ Maps required jurisdictions from five signal layers:
   0. MARS regulatory flags (regulatory_reviews)
   0b. MARS deal_conditions (PUCs, banking, SAMR, etc.)
   1. Merger agreement required approvals
-  2. Revenue thresholds (10-K geographic segments)
+  2. Revenue thresholds (regional sales in the annual reports, MARS)
   2b. State-level revenue for regulated industries (PUC inference)
   3. Comparable deal precedent (jurisdiction flags + condition patterns)
   4. CFIUS sector assessment
@@ -16,8 +16,9 @@ from models.deal import DealParameters
 from models.documents import ParsedTenK, ParsedMergerAgreement
 from models.comparables import ComparableGroup
 from models.regulatory import JurisdictionRequirement
+from scoring.filing_thresholds import ThresholdCheck, check_thresholds
 from config.constants import (
-    JURISDICTION_REVENUE_THRESHOLDS,
+    FILING_THRESHOLD_RATES,
     MIN_ACTIVATION_RATE_THRESHOLD,
 )
 
@@ -123,17 +124,21 @@ async def map_jurisdictions(
                     ),
                 )
 
-    # 2. Revenue threshold analysis
-    if tenk_acquirer and tenk_target:
-        _check_revenue_thresholds(
-            tenk_acquirer, tenk_target, requirements,
-            deal_params=deal_params,
-        )
+    # 2. Revenue thresholds, from the regional sales in MARS
+    ruled_out = _apply_threshold_checks(
+        await _threshold_checks(mars_deal_pk, deal_params), requirements,
+    )
+
+    # 2b. State PUC inference for regulated industries
+    if tenk_target and deal_params:
+        sector = (deal_params.gics_sector or "").lower()
+        if sector in ("utilities", "financials"):
+            _check_state_puc_revenue(tenk_target, requirements, sector)
 
     # 3. Comparable deal precedent (jurisdiction flags +
     #    condition patterns)
     await _check_comparable_precedent(
-        comparable_groups, requirements,
+        comparable_groups, requirements, ruled_out,
     )
 
     # 4. CFIUS assessment
@@ -257,84 +262,66 @@ async def _check_deal_conditions(
         )
 
 
-def _check_revenue_thresholds(
-    tenk_acquirer: ParsedTenK, tenk_target: ParsedTenK,
+async def _threshold_checks(
+    mars_deal_pk: int | None, deal_params: DealParameters | None,
+) -> list[ThresholdCheck]:
+    """Regional sales of both parties against the filing thresholds in force
+    at announcement. Empty when MARS has no annual report for a party."""
+    if not mars_deal_pk or not deal_params:
+        return []
+    try:
+        from db.queries_annual_reports import load_annual_reports
+        reports = await load_annual_reports(mars_deal_pk)
+    except Exception as e:
+        logger.warning(f"Annual report load failed: {e}")
+        return []
+    return check_thresholds(
+        reports.get("acquirer"), reports.get("target"),
+        deal_params.announcement_date,
+    )
+
+
+def _apply_threshold_checks(
+    checks: list[ThresholdCheck],
     requirements: dict[str, JurisdictionRequirement],
-    deal_params: DealParameters | None = None,
-) -> None:
-    """Check if geographic revenue triggers filing requirements."""
-    acq_segments = {s.region.lower(): s for s in tenk_acquirer.geographic_segments}
-    tgt_segments = {s.region.lower(): s for s in tenk_target.geographic_segments}
+) -> frozenset[str]:
+    """Add the reviews the parties' sales point to, as probabilities.
 
-    # EC check — EU revenue
-    eu_regions = {"europe", "emea", "eu", "european union"}
-    acq_eu_rev = sum(s.revenue_usd or 0 for k, s in acq_segments.items() if any(r in k for r in eu_regions))
-    tgt_eu_rev = sum(s.revenue_usd or 0 for k, s in tgt_segments.items() if any(r in k for r in eu_regions))
-
-    ec_threshold = JURISDICTION_REVENUE_THRESHOLDS["EC"]["eu_turnover_each_party_eur"]
-    if acq_eu_rev > ec_threshold and tgt_eu_rev > ec_threshold and "EC" not in requirements:
-        requirements["EC"] = JurisdictionRequirement(
-            jurisdiction="EC",
-            is_required=True,
-            confidence=0.8,
-            source="revenue_threshold",
-            revenue_data={"acquirer_eu_revenue": acq_eu_rev, "target_eu_revenue": tgt_eu_rev},
-            notes="EU revenue exceeds EC filing thresholds",
-        )
-
-    # CMA check — UK revenue
-    uk_regions = {"united kingdom", "uk", "great britain"}
-    acq_uk_rev = sum(s.revenue_usd or 0 for k, s in acq_segments.items() if any(r in k for r in uk_regions))
-    tgt_uk_rev = sum(s.revenue_usd or 0 for k, s in tgt_segments.items() if any(r in k for r in uk_regions))
-
-    cma_threshold = JURISDICTION_REVENUE_THRESHOLDS["CMA"]["uk_turnover_gbp"]
-    if (acq_uk_rev > cma_threshold or tgt_uk_rev > cma_threshold) and "CMA" not in requirements:
-        requirements["CMA"] = JurisdictionRequirement(
-            jurisdiction="CMA",
-            is_required=True,
-            confidence=0.8,
-            source="revenue_threshold",
-            revenue_data={"acquirer_uk_revenue": acq_uk_rev, "target_uk_revenue": tgt_uk_rev},
-            notes="UK revenue exceeds CMA filing threshold",
-        )
-
-    # SAMR check — China revenue
-    china_regions = {"china", "prc", "greater china"}
-    acq_cn_rev = sum(s.revenue_usd or 0 for k, s in acq_segments.items() if any(r in k for r in china_regions))
-    tgt_cn_rev = sum(s.revenue_usd or 0 for k, s in tgt_segments.items() if any(r in k for r in china_regions))
-
-    samr_threshold = JURISDICTION_REVENUE_THRESHOLDS["SAMR"]["china_turnover_each_party_cny"]
-    samr_threshold_usd = samr_threshold / 7.2
-    if (
-        acq_cn_rev > samr_threshold_usd
-        and tgt_cn_rev > samr_threshold_usd
-        and "SAMR" not in requirements
-    ):
-        requirements["SAMR"] = JurisdictionRequirement(
-            jurisdiction="SAMR",
-            is_required=True,
-            confidence=0.8,
+    Returns the jurisdictions whose threshold the parties cannot reach, so
+    that comparables and base rates do not add them. Evidence about this deal
+    (MARS reviews, conditions, the merger agreement) is read first and stands.
+    """
+    ruled_out = set()
+    for check in checks:
+        jur = check.jurisdiction
+        # The UK can call in a deal below its turnover test (share of supply)
+        if check.verdict == "not_met" and jur != "CMA":
+            ruled_out.add(jur)
+        rate = FILING_THRESHOLD_RATES.get((jur, check.verdict))
+        if rate is None or jur in requirements:
+            continue
+        requirements[jur] = JurisdictionRequirement(
+            jurisdiction=jur,
+            is_required=False,
+            confidence=rate,
             source="revenue_threshold",
             revenue_data={
-                "acquirer_china_revenue": acq_cn_rev,
-                "target_china_revenue": tgt_cn_rev,
+                "verdict": check.verdict,
+                "acquirer_usd": check.acquirer_usd._asdict(),
+                "target_usd": check.target_usd._asdict(),
             },
-            notes="China revenue exceeds SAMR filing thresholds",
+            notes=(
+                f"Regional sales vs {jur} filing threshold: {check.verdict} "
+                f"(acquirer ${check.acquirer_usd.mid / 1e6:,.0f}M, "
+                f"target ${check.target_usd.mid / 1e6:,.0f}M)"
+            ),
         )
-
-    # State PUC inference for regulated industries
-    # (utilities, insurance, banking)
-    regulated_sectors = {
-        "utilities", "financials",
-    }
-    sector = ""
-    if deal_params:
-        sector = (deal_params.gics_sector or "").lower()
-
-    if sector in regulated_sectors:
-        _check_state_puc_revenue(
-            tenk_target, requirements, sector,
+    if checks:
+        logger.info(
+            "Filing thresholds: %s",
+            {c.jurisdiction: c.verdict for c in checks},
         )
+    return frozenset(ruled_out)
 
 
 def _check_state_puc_revenue(
@@ -384,6 +371,7 @@ def _check_state_puc_revenue(
 async def _check_comparable_precedent(
     comparable_groups: list[ComparableGroup],
     requirements: dict[str, JurisdictionRequirement],
+    ruled_out: frozenset[str] = frozenset(),
 ) -> None:
     """Check if comparable deals suggest jurisdictions not yet
     identified — both from their jurisdiction flags AND from
@@ -399,7 +387,7 @@ async def _check_comparable_precedent(
         all_deals.extend(group.deals[:10])
 
     if not all_deals:
-        _apply_calibrated_activation(requirements)
+        _apply_calibrated_activation(requirements, ruled_out)
         return
 
     # Jurisdiction flags from comps
@@ -411,7 +399,7 @@ async def _check_comparable_precedent(
     total = len(all_deals)
     for jur, count in jur_counts.items():
         rate = count / total
-        if rate > 0.5 and jur not in requirements:
+        if rate > 0.5 and jur not in requirements and jur not in ruled_out:
             requirements[jur] = JurisdictionRequirement(
                 jurisdiction=jur,
                 is_required=True,
@@ -426,15 +414,16 @@ async def _check_comparable_precedent(
     # Condition patterns from comps — infer PUC/banking/
     # foreign investment conditions that this deal may need
     await _infer_conditions_from_comps(
-        all_deals, requirements,
+        all_deals, requirements, ruled_out,
     )
 
-    _apply_calibrated_activation(requirements)
+    _apply_calibrated_activation(requirements, ruled_out)
 
 
 async def _infer_conditions_from_comps(
     comp_deals: list,
     requirements: dict[str, JurisdictionRequirement],
+    ruled_out: frozenset[str] = frozenset(),
 ) -> None:
     """Query deal_conditions for comparable deal PKs and
     infer jurisdiction requirements from condition patterns.
@@ -481,7 +470,7 @@ async def _infer_conditions_from_comps(
                 state = parts[0].upper()
                 jur = f"STATE_PUC_{state}"
 
-        if jur and jur not in requirements:
+        if jur and jur not in requirements and jur not in ruled_out:
             requirements[jur] = JurisdictionRequirement(
                 jurisdiction=jur,
                 is_required=True,
@@ -496,6 +485,7 @@ async def _infer_conditions_from_comps(
 
 def _apply_calibrated_activation(
     requirements: dict[str, JurisdictionRequirement],
+    ruled_out: frozenset[str] = frozenset(),
 ) -> None:
     """Add probabilistic SAMR/CFIUS applicability from population rates.
 
@@ -509,7 +499,7 @@ def _apply_calibrated_activation(
         "CFIUS": "cfius",
     }
     for jur, cal_key in cal_map.items():
-        if jur in requirements:
+        if jur in requirements or jur in ruled_out:
             continue
         cal_rate = get_rate(cal_key)
         if cal_rate is None:

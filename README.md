@@ -76,6 +76,7 @@ distribution.
 | `deal_parties`, `party_entities` | names, tickers, party type, domicile |
 | `regulatory_reviews` | which jurisdictions apply (by `jurisdiction_code` and `review_status`); review history of comparable deals |
 | `deal_conditions` | further required approvals, by condition name |
+| `deal_annual_reports`, `company_annual_reports`, `company_revenue_breakdown` | regional sales of both parties, for the EC, SAMR and CMA filing thresholds (`docs/FILING_THRESHOLDS.md`; AF-AJ migration 070, step skipped while absent) |
 | `deal_milestones` | observed `antitrust_filing`, `antitrust_clearance`, `shareholder_vote` dates on the deal; milestone intervals of comparables |
 | `deal_outside_date_mechanics`, `deal_protections`, `deal_break_fees` | outside date, efforts standard, ticking fee, fees |
 | `deal_competitive_analysis` | overlap level and risk rating |
@@ -162,11 +163,11 @@ weights and base rates. It is a committed file produced by `scripts/fit_model.py
 | `pipeline/` | Orchestrator and the numbered steps |
 | `db/` | Connection pool, writer attribution, queries |
 | `state_machines/` | Per-jurisdiction review models |
-| `scoring/` | Monte Carlo distribution, duration model, similarity, climate |
+| `scoring/` | EC, SAMR and CMA filing thresholds, Monte Carlo distribution, duration model, similarity, climate |
 | `parsers/` | LLM extraction of press releases, 10-Ks and merger agreements |
 | `models/`, `output/`, `config/` | Data models, report rendering, settings and calibration |
 | `scripts/` | Batch, scoring, backtest, fitting and deploy scripts |
-| `docs/` | Engine notes (`PREDICTION_ENGINE_V2.md`, `REGULATORY_APPLICABILITY.md`) |
+| `docs/` | Engine notes (`PREDICTION_ENGINE_V2.md`, `REGULATORY_APPLICABILITY.md`, `FILING_THRESHOLDS.md`) |
 | `tests/` | Unit tests; none needs a database |
 
 ## Tests
