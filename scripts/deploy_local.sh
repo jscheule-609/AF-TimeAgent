@@ -16,9 +16,10 @@ fi
 OPENROUTER_API_KEY="${OPENROUTER_API_KEY:-}"
 : "${SEC_USER_AGENT:?SEC_USER_AGENT must be set}"
 
+# Build first: a failed build must leave the running container up.
+docker build -q --secret id=github_pat,env=GITHUB_PAT -t af-timeagent .
 docker stop timeagent 2>/dev/null || true
 docker rm   timeagent 2>/dev/null || true
-docker build -q --build-arg GITHUB_PAT="$GITHUB_PAT" -t af-timeagent .
 # --init reaps stray children; port bound to loopback (mars-net peers use
 # timeagent:8004; nothing off-box should reach it directly).
 # TIMEAGENT_LISTEN_ENABLED=0 in secrets.env pauses the NOTIFY consumer.
