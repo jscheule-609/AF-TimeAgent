@@ -98,7 +98,7 @@ def regional_sales(report: AnnualReport, announced: date) -> Optional[RegionalSa
         by[code] += revenue / rate
     home = by["US"] or by["US_CA"] or by["AMERICAS"]
     placed = any(by[c] > 0 for c in _PLACED)
-    if not home and not placed:
+    if not any(v > 0 for c, v in by.items() if c not in ("OTHER", "FOREIGN")):
         ceiling = Range(0.0, 0.0, total)
         return RegionalSales(total, ceiling, ceiling, ceiling, has_regions=False)
 
