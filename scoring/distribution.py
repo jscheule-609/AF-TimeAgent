@@ -1,125 +1,69 @@
-"""Monte Carlo close-date distribution engine.
+"""Close-date distribution (days from announcement).
 
-Replaces the additive-percentile / max-of-medians arithmetic in
-step6 with a coherent sampled distribution:
+The base timing is company guidance.  The deal's approvals then decide
+whether guidance can hold:
 
-  1. Each timing component (empirical interval, state-machine path,
-     AFT quantiles, guidance residuals) is sampled independently.
-  2. Structural constraints combine by elementwise ``max`` — closing
-     requires BOTH regulatory clearance AND the shareholder vote.
-  3. Alternative estimators of the same quantity (mechanism chain,
-     corpus/AFT duration model, guidance anchor) combine as a
-     weighted MIXTURE — model averaging, never max().
-  4. P50/P75/P90 are read off the empirical quantiles of the final
-     sample array, so the percentile labels are actually coherent.
+  base      guidance midpoint + the historical error of guidance
+            (actual close minus guided midpoint, from the closed-deal
+            corpus).  With no usable guidance, a mixture of the corpus
+            duration model and the deal's full modelled schedule.
 
-Also supports mid-deal conditioning: observed milestones collapse
-the sampled component to its realized value, and elapsed time
-truncates the distribution (close date must be after "today").
+  floor     the day the deal can close given what is known: the latest
+            of (a) approvals whose dates are anchored - filed, expected
+            filing date, DMA file-by date, cleared, (b) any approval in
+            a draw where it runs to an extended review, and (c) a vote
+            that has a date, plus the DMA closing gap.
+
+  close     max(base, floor), draw by draw.
+
+So a clean schedule leaves the guidance distribution untouched, a late
+filing or a long review pushes it out, and the chance of an extended
+review (second request, phase 2) shows up in P75/P90 in proportion to
+its probability.  P50/P75/P90 are quantiles of the final sample.
+
+Mid-deal: pass ``elapsed_days``.  The base is conditioned on closing
+after today, and so is every open review.  A deal that has outlived
+its guidance and its schedule gets a short "overdue" distribution.
 """
 from __future__ import annotations
 
 import logging
-import math
+from datetime import date
 from typing import Optional
 
 import numpy as np
 
-logger = logging.getLogger(__name__)
+from scoring.sampling import (  # noqa: F401  (re-exported)
+    fit_lognormal, sample_interval, sample_piecewise,
+)
+from scoring.schedule import sample_approval
 
-# Standard normal quantiles for percentile → lognormal fitting
-_Z75 = 0.6745
-_Z90 = 1.2816
+logger = logging.getLogger(__name__)
 
 # Default number of Monte Carlo samples
 N_SAMPLES = 4000
 
-# Mixture weights over alternative close-date estimators.
-# Overridable via calibration.json "track_weights".
+# Mixture weights for the base when there is no usable guidance.
+# Overridable via calibration.json "track_weights" (the "guidance" entry
+# there is no longer a mixture weight and is ignored).
 DEFAULT_WEIGHTS = {
-    "mechanism": 0.35,   # max(regulatory, proxy) constraint chain
-    "corpus": 0.25,      # AFT covariate model / empirical total
-    "guidance": 0.40,    # company/AJ guidance + residual distribution
+    "mechanism": 0.6,    # the deal's modelled schedule
+    "corpus": 0.4,       # AFT covariate model / empirical total
 }
 
-# Fallback guidance residual quantiles (actual − guided midpoint, days).
-# Overwritten by scripts/fit_model.py from the closed-deal corpus;
-# these approximations come from the 2026-07 corpus audit
-# (MAE≈60d, bias≈−32d, 78% close by guidance).
+# Fallback guidance residual quantiles (actual - guided midpoint, days).
+# Overwritten by scripts/fit_model.py from the closed-deal corpus.
 DEFAULT_GUIDANCE_RESIDUALS = {
     "p10": -95.0, "p25": -60.0, "p50": -30.0, "p75": 0.0, "p90": 45.0,
 }
 
 # "Overdue" distribution: used when conditioning eliminates nearly
-# all samples (deal has outlived the model) — close is imminent but
+# all samples (deal has outlived the model) - close is imminent but
 # uncertain.
 _OVERDUE_STATS = {"p50": 21.0, "p75": 45.0, "p90": 90.0}
 
-
-def fit_lognormal(
-    p50: float,
-    p90: Optional[float] = None,
-    p75: Optional[float] = None,
-) -> tuple[float, float]:
-    """Fit (mu, sigma) of a lognormal from duration percentiles."""
-    p50 = max(float(p50), 1.0)
-    mu = math.log(p50)
-    sigma = 0.0
-    if p90 and float(p90) > p50:
-        sigma = (math.log(float(p90)) - mu) / _Z90
-    elif p75 and float(p75) > p50:
-        sigma = (math.log(float(p75)) - mu) / _Z75
-    if sigma <= 0:
-        sigma = 0.35  # mild default spread when tails are missing
-    return mu, min(sigma, 1.5)
-
-
-def sample_interval(
-    stats: Optional[dict], n: int, rng: np.random.Generator,
-) -> Optional[np.ndarray]:
-    """Sample day-counts from an interval's {"p50","p75","p90"} dict."""
-    if not stats:
-        return None
-    p50 = stats.get("p50")
-    if not p50:
-        return None
-    mu, sigma = fit_lognormal(p50, stats.get("p90"), stats.get("p75"))
-    return rng.lognormal(mu, sigma, n)
-
-
-def sample_piecewise(
-    quantiles: dict, n: int, rng: np.random.Generator,
-) -> Optional[np.ndarray]:
-    """Sample from a piecewise-linear inverse CDF given quantiles.
-
-    Accepts {"p10","p25","p50","p75","p90"} (missing knots skipped;
-    values may be negative — used for guidance residuals).  Tails
-    beyond the outer knots are linearly extrapolated using the
-    adjacent segment slope, sampling u ∈ (0.02, 0.98).
-    """
-    probs, vals = [], []
-    for key in ("p10", "p25", "p50", "p75", "p90"):
-        v = quantiles.get(key)
-        if v is not None:
-            probs.append(int(key[1:]) / 100.0)
-            vals.append(float(v))
-    if len(vals) < 2:
-        return np.full(n, vals[0]) if vals else None
-
-    p = np.array(probs)
-    v = np.array(vals)
-    u = rng.uniform(0.02, 0.98, n)
-    out = np.interp(u, p, v)
-
-    lo = u < p[0]
-    if lo.any() and p[1] > p[0]:
-        slope = (v[1] - v[0]) / (p[1] - p[0])
-        out[lo] = v[0] + (u[lo] - p[0]) * slope
-    hi = u > p[-1]
-    if hi.any() and p[-1] > p[-2]:
-        slope = (v[-1] - v[-2]) / (p[-1] - p[-2])
-        out[hi] = v[-1] + (u[hi] - p[-1]) * slope
-    return out
+# Vote to close when the comparables give no interval
+_POST_VOTE_DEFAULT = {"p50": 5, "p75": 12, "p90": 30}
 
 
 def sample_jurisdiction(
@@ -189,6 +133,28 @@ def _mixture(
     return np.concatenate(parts)
 
 
+def _condition(
+    samples: Optional[np.ndarray], elapsed: Optional[float], n: int,
+    rng: np.random.Generator,
+) -> Optional[np.ndarray]:
+    """Condition on closing after today: draws at or before today are
+    redrawn from the ones after it, the rest keep their position (so a
+    schedule draw stays paired with its own floor).  None when too few
+    survive to be a distribution."""
+    if samples is None:
+        return None
+    if elapsed is None or elapsed <= 0:
+        return samples
+    ok = samples > elapsed
+    if int(ok.sum()) < max(50, n // 50):
+        return None
+    out = samples.copy()
+    bad = ~ok
+    if bad.any():
+        out[bad] = rng.choice(samples[ok], size=int(bad.sum()))
+    return out
+
+
 def build_close_distribution(
     *,
     simulation=None,
@@ -201,6 +167,11 @@ def build_close_distribution(
     weights: Optional[dict] = None,
     elapsed_days: Optional[float] = None,
     observed: Optional[dict] = None,
+    announcement_date: Optional[date] = None,
+    vote: Optional[dict] = None,
+    approval_lags: Optional[dict] = None,
+    outside_days: Optional[float] = None,
+    guidance_earliest_days: Optional[float] = None,
     n: int = N_SAMPLES,
     seed: int = 42,
 ) -> Optional[dict]:
@@ -208,141 +179,230 @@ def build_close_distribution(
 
     Parameters
     ----------
-    simulation : FullSimulationResult, state-machine output
-    timeline_stats : step3b empirical intervals
+    simulation : FullSimulationResult; each jurisdiction carries what
+        MARS knows about the approval (status and dates)
+    timeline_stats : step3b empirical intervals from the comparables
     aft_quantiles : per-deal duration quantiles from scoring.aft
-    guidance_days : days from announcement to guidance midpoint
-    guidance_residuals : quantiles of (actual − guided) from calibration
-    elapsed_days : days since announcement as-of prediction time;
-        None means day-0 prediction (backtest semantics)
-    observed : realized milestone day-offsets for THIS deal, e.g.
-        {"antitrust_filing": 42, "antitrust_clearance": 130,
-         "shareholder_vote": 95}
+    guidance_days : days from announcement to the guidance midpoint
+    guidance_residuals : quantiles of (actual - guided) from calibration
+    elapsed_days : days since announcement as of the prediction; None
+        means a day-0 prediction (backtest semantics)
+    announcement_date : needed to place the approvals' dates; without it
+        they are ignored and every approval is drawn from its machine
+    vote : ``scoring.schedule.vote_schedule`` output
+    approval_lags : {approval key: {"p50","p75","p90"}} filing lag on
+        the deal's comparables
+    observed : legacy realized milestone offsets ({"antitrust_filing",
+        "antitrust_clearance", "shareholder_vote"}); used for the vote
+        when *vote* is not given, and for the regulatory leg only when
+        there is no simulation
+    outside_days : days from announcement to the outside date
+    guidance_earliest_days : days from announcement to the start of the
+        guided window (see "conditions met" below)
 
-    Returns dict with p50/p75/p90 (float days), diagnostics, or None
-    if no track could be built.
+    Returns p50/p75/p90 (float days) and diagnostics, or None when
+    nothing could be built.
     """
     rng = np.random.default_rng(seed)
     ts = timeline_stats or {}
     obs = observed or {}
     wts = dict(DEFAULT_WEIGHTS)
     if weights:
-        wts.update({k: v for k, v in weights.items() if v is not None})
+        wts.update({k: v for k, v in weights.items()
+                    if v is not None and k in wts})
+    lags = approval_lags or {}
+    zeros = np.zeros(n)
 
-    # ── Regulatory constraint ────────────────────────────
-    reg_candidates: list[np.ndarray] = []
-
-    if obs.get("antitrust_clearance") is not None:
-        reg = np.full(n, float(obs["antitrust_clearance"]))
-        reg_candidates.append(reg)
+    # ── Approvals ────────────────────────────────────────
+    approvals: dict[str, dict] = {}
+    reg_all = None          # every approval, as modelled
+    reg_floor = zeros       # anchored or extended approvals only
+    any_extended = np.zeros(n, dtype=bool)
+    if simulation is not None and simulation.jurisdictions:
+        clears = []
+        for js in simulation.jurisdictions:
+            key = js.jurisdiction_label or js.jurisdiction.value
+            drawn = sample_approval(
+                js, n, rng, announcement_date=announcement_date,
+                elapsed_days=elapsed_days, lag_stats=lags.get(key),
+            )
+            if drawn is None:
+                continue
+            clears.append(drawn["clear"])
+            binding = drawn["extended"] | (
+                drawn["applies"] if drawn["dated"]
+                else np.zeros(n, dtype=bool)
+            )
+            reg_floor = np.maximum(
+                reg_floor, np.where(binding, drawn["clear"], 0.0),
+            )
+            any_extended |= drawn["extended"]
+            on = drawn["applies"]
+            approvals[key] = {
+                "applicability": round(float(on.mean()), 3),
+                "p_extended": round(float(drawn["extended"].mean()), 3),
+                "basis": drawn["basis"],
+                "dated": bool(drawn["dated"]),
+                "filing": drawn["filing"], "clear": drawn["clear"],
+                "applies": on, "extended": drawn["extended"],
+            }
+        if clears:
+            reg_all = np.maximum.reduce(clears)
     else:
-        clear_s = sample_interval(ts.get("filing_to_clearance"), n, rng)
-        if obs.get("antitrust_filing") is not None and clear_s is not None:
-            reg_candidates.append(
-                float(obs["antitrust_filing"]) + clear_s
-            )
+        # No simulation: the comparables' HSR intervals (legacy path)
+        if obs.get("antitrust_clearance") is not None:
+            reg_all = np.full(n, float(obs["antitrust_clearance"]))
+            reg_floor = reg_all
         else:
-            file_s = sample_interval(
-                ts.get("announcement_to_filing"), n, rng
-            )
-            if file_s is not None and clear_s is not None:
-                reg_candidates.append(file_s + clear_s)
+            clear_s = sample_interval(ts.get("filing_to_clearance"), n, rng)
+            if obs.get("antitrust_filing") is not None and clear_s is not None:
+                reg_all = float(obs["antitrust_filing"]) + clear_s
+                reg_floor = reg_all
+            else:
+                file_s = sample_interval(
+                    ts.get("announcement_to_filing"), n, rng)
+                if file_s is not None and clear_s is not None:
+                    reg_all = file_s + clear_s
 
-        # State machine: max across jurisdictions (parallel reviews)
-        if simulation is not None and simulation.jurisdictions:
-            jur_samples = [
-                s for s in (
-                    sample_jurisdiction(js, n, rng)
-                    for js in simulation.jurisdictions
-                )
-                if s is not None
-            ]
-            if jur_samples:
-                reg_candidates.append(
-                    np.maximum.reduce(jur_samples)
-                )
+    # ── Vote (or tender expiry) ──────────────────────────
+    vote = dict(vote or {})
+    if vote.get("day") is None and obs.get("shareholder_vote") is not None:
+        vote = {"day": float(obs["shareholder_vote"]), "status": "passed",
+                "basis": "vote held"}
+    vote_day = vote.get("day")
+    vote_floor = zeros
+    vote_track = None
+    if vote_day is not None:
+        vote_floor = np.full(n, max(float(vote_day), 0.0))
+        post = zeros
+        if not is_tender:
+            post = sample_interval(ts.get("vote_to_close"), n, rng)
+            if post is None:
+                post = sample_interval(_POST_VOTE_DEFAULT, n, rng)
+        vote_track = vote_floor + post
+    elif not is_tender:
+        vote_s = sample_interval(ts.get("announcement_to_vote"), n, rng)
+        post = sample_interval(ts.get("vote_to_close"), n, rng)
+        if vote_s is not None and post is not None:
+            if elapsed_days:
+                late = vote_s <= elapsed_days
+                if late.any():
+                    vote_s[late] = float(elapsed_days) + sample_interval(
+                        {"p50": 30, "p75": 50, "p90": 80},
+                        int(late.sum()), rng)
+            vote_track = vote_s + post
 
-    if len(reg_candidates) == 2:
-        # Two alternative estimates of the same clearance date →
-        # 50/50 per-sample mixture
-        choose = rng.random(n) < 0.5
-        reg_track = np.where(
-            choose, reg_candidates[0], reg_candidates[1]
-        )
-    elif reg_candidates:
-        reg_track = reg_candidates[0]
-    else:
-        reg_track = None
-
-    # ── Proxy / vote constraint ──────────────────────────
-    proxy_track = None
-    if not is_tender:
-        post_vote = sample_interval(ts.get("vote_to_close"), n, rng)
-        if obs.get("shareholder_vote") is not None:
-            if post_vote is None:
-                post_vote = sample_interval(
-                    {"p50": 5, "p75": 12, "p90": 30}, n, rng
-                )
-            proxy_track = float(obs["shareholder_vote"]) + post_vote
-        else:
-            vote_s = sample_interval(
-                ts.get("announcement_to_vote"), n, rng
-            )
-            if vote_s is not None and post_vote is not None:
-                proxy_track = vote_s + post_vote
-
-    # ── Mechanism track: max of structural constraints ───
-    constraints = [
-        t for t in (reg_track, proxy_track) if t is not None
-    ]
-    mechanism = (
+    # ── Schedule: every constraint as modelled ───────────
+    constraints = [t for t in (reg_all, vote_track) if t is not None]
+    schedule = (
         np.maximum.reduce(constraints) + dma_close_gap
         if constraints else None
     )
+    floor = np.maximum(reg_floor, vote_floor)
+    floor = np.where(floor > 0, floor + dma_close_gap, 0.0)
 
-    # ── Corpus track: AFT covariate model, else empirical ─
+    # ── Corpus: AFT covariate model, else empirical ──────
     if aft_quantiles:
         corpus = sample_piecewise(aft_quantiles, n, rng)
     else:
-        corpus = sample_interval(
-            ts.get("announcement_to_close"), n, rng
-        )
+        corpus = sample_interval(ts.get("announcement_to_close"), n, rng)
 
-    # ── Guidance track ───────────────────────────────────
+    # ── Guidance ─────────────────────────────────────────
     guidance = None
     if guidance_days is not None:
         resid = sample_piecewise(
             guidance_residuals or DEFAULT_GUIDANCE_RESIDUALS, n, rng
         )
         if resid is not None:
-            guidance = np.maximum(
-                float(guidance_days) + resid, 5.0
-            )
+            guidance = np.maximum(float(guidance_days) + resid, 5.0)
 
-    tracks = {
-        "mechanism": mechanism,
-        "corpus": corpus,
-        "guidance": guidance,
-    }
+    tracks = {"guidance": guidance, "mechanism": schedule, "corpus": corpus}
     if all(t is None for t in tracks.values()):
         return None
 
-    final = _mixture(tracks, wts, n, rng)
+    # ── Base ─────────────────────────────────────────────
+    live = elapsed_days is not None and elapsed_days > 0
+    base, base_kind = None, None
+    # Conditions met: every approval is in and the vote has a date.
+    # Nothing is left to estimate but the closing mechanics, so the
+    # schedule is the estimate - unless guidance points well past it,
+    # which means something the map does not hold (financing, a
+    # marketing period, a spin-off) is setting the date.
+    conditions_met = bool(
+        simulation is not None and simulation.jurisdictions
+        and all((getattr(js, "status", "") == "cleared")
+                for js in simulation.jurisdictions)
+        and vote_day is not None and schedule is not None
+    )
+    if conditions_met:
+        sched = _condition(schedule, elapsed_days, n, rng)
+        if sched is not None and (
+            guidance_earliest_days is None
+            or float(np.median(sched)) >= guidance_earliest_days - 30
+        ):
+            base, base_kind = sched, "conditions_met"
 
-    # ── Mid-deal conditioning: close must be in the future ─
-    conditioned = False
-    if elapsed_days is not None and elapsed_days > 0:
-        surviving = final[final > elapsed_days]
-        if len(surviving) >= max(50, n // 50):
-            final = surviving
-            conditioned = True
-        else:
-            # Deal has outlived the model — overdue distribution
-            overdue = sample_interval(_OVERDUE_STATS, n, rng)
-            final = float(elapsed_days) + overdue
-            conditioned = True
+    cond = _condition(guidance, elapsed_days, n, rng) if base is None else None
+    if base is not None:
+        pass
+    elif cond is not None:
+        base, base_kind = cond, "guidance"
+    else:
+        alternatives = {}
+        for k in ("mechanism", "corpus"):
+            c = _condition(tracks[k], elapsed_days, n, rng)
+            if c is not None:
+                alternatives[k] = c
+        if alternatives:
+            names = list(alternatives)
+            w = np.array([max(wts.get(k, 0.0), 0.0) for k in names])
+            w = w / w.sum() if w.sum() > 0 else np.ones(len(names)) / len(names)
+            pick = rng.choice(len(names), size=n, p=w)
+            base = np.empty(n)
+            for i, k in enumerate(names):
+                base[pick == i] = alternatives[k][pick == i]
+            base_kind = (
+                "schedule_after_guidance_passed"
+                if guidance is not None else "schedule"
+            )
+    if base is None:
+        if not live:
+            return None
+        # Outlived guidance and the schedule: close is near but uncertain
+        base = float(elapsed_days) + sample_interval(_OVERDUE_STATS, n, rng)
+        base_kind = "overdue"
+
+    final = np.maximum(base, floor)
+    floor_binds = floor > base
 
     p50, p75, p90 = np.percentile(final, [50, 75, 90])
+
+    def _q(arr, q):
+        return round(float(np.percentile(arr, q)), 1)
+
+    approval_out = {}
+    for key, a in approvals.items():
+        on = a["applies"]
+        if not on.any():
+            continue
+        clean = on & ~a["extended"]
+        ext = a["extended"]
+        approval_out[key] = {
+            "applicability": a["applicability"],
+            "p_extended": a["p_extended"],
+            "basis": a["basis"],
+            "dated": a["dated"],
+            "filing_p50": _q(a["filing"][on], 50),
+            "filing_p75": _q(a["filing"][on], 75),
+            "filing_p90": _q(a["filing"][on], 90),
+            "clear_p50": _q(a["clear"][on], 50),
+            "clear_p75": _q(a["clear"][on], 75),
+            "clear_p90": _q(a["clear"][on], 90),
+            "clean_p50": _q(a["clear"][clean], 50) if clean.any() else None,
+            "clean_p90": _q(a["clear"][clean], 90) if clean.any() else None,
+            "extended_p50": _q(a["clear"][ext], 50) if ext.any() else None,
+            "extended_p90": _q(a["clear"][ext], 90) if ext.any() else None,
+        }
 
     def _track_p50(t):
         return (
@@ -355,12 +415,20 @@ def build_close_distribution(
         "p75": float(p75),
         "p90": float(p90),
         "n_effective": int(len(final)),
-        "conditioned": conditioned,
-        "tracks_used": [
-            t for t in tracks if tracks[t] is not None
-        ],
-        "track_p50s": {
-            t: _track_p50(t) for t in tracks
-        },
+        "conditioned": bool(live),
+        "base": base_kind,
+        "base_p50": round(float(np.median(base)), 1),
+        "floor_p50": round(float(np.median(floor)), 1),
+        "floor_p90": _q(floor, 90),
+        "floor_binding_share": round(float(floor_binds.mean()), 3),
+        "p_extended_any": round(float(any_extended.mean()), 3),
+        "probability_by_outside_date": (
+            round(float((final <= outside_days).mean()), 3)
+            if outside_days is not None else None
+        ),
+        "vote": {k: vote.get(k) for k in ("day", "status", "basis")},
+        "approvals": approval_out,
+        "tracks_used": [t for t in tracks if tracks[t] is not None],
+        "track_p50s": {t: _track_p50(t) for t in tracks},
         "weights": wts,
     }

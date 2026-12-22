@@ -105,6 +105,10 @@ MIN_ACTIVATION_RATE_THRESHOLD = 0.03
 # ═══════════════════════════════════════════════════════════
 # Geographic Revenue Thresholds for Jurisdictional Triggers
 # ═══════════════════════════════════════════════════════════
+# Turnover tests in local currency.  They are screens on coarse 10-K
+# segments, not legal advice: a test that is met makes the approval
+# "likely", never "required".  Check the figures against the current
+# rules before relying on one (last reviewed 2026-12).
 JURISDICTION_REVENUE_THRESHOLDS = {
     "HSR": {
         "combined_assets_or_revenue_usd": 111_400_000,
@@ -115,11 +119,31 @@ JURISDICTION_REVENUE_THRESHOLDS = {
         "eu_turnover_each_party_eur": 250_000_000,
     },
     "CMA": {
-        "uk_turnover_gbp": 70_000_000,
+        # Target UK turnover; GBP 100M since 1 January 2025 (DMCC Act),
+        # GBP 70M before.
+        "uk_turnover_gbp": 100_000_000,
         "share_of_supply_pct": 25,
     },
     "SAMR": {
-        "combined_worldwide_turnover_cny": 10_000_000_000,
-        "china_turnover_each_party_cny": 400_000_000,
+        # State Council revision in force 22 January 2024 (was CNY 10bn
+        # combined / CNY 400M each).
+        "combined_worldwide_turnover_cny": 12_000_000_000,
+        "china_turnover_each_party_cny": 800_000_000,
+    },
+    "DE": {
+        "combined_worldwide_turnover_eur": 500_000_000,
+        "domestic_turnover_first_party_eur": 50_000_000,
+        "domestic_turnover_second_party_eur": 17_500_000,
+    },
+    "JP": {
+        "acquirer_domestic_turnover_jpy": 20_000_000_000,
+        "target_domestic_turnover_jpy": 5_000_000_000,
+    },
+    "BR": {
+        "brazil_turnover_first_party_brl": 750_000_000,
+        "brazil_turnover_second_party_brl": 75_000_000,
+    },
+    "KR": {
+        "korea_turnover_each_party_krw": 30_000_000_000,
     },
 }

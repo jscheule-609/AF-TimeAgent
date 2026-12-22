@@ -45,26 +45,53 @@ AF-ARB_AUTORESEARCH) and `scripts.score_predictions --apply --rescore` on Sunday
 `scripts/deploy_local.sh`, which rebuilds the image and replaces the container. A merge to
 `main` is a deploy. `deploy.sh` does the same from a development machine over ssh.
 
-**Pipeline** (`pipeline/orchestrator.py`):
+**Pipeline** (`pipeline/orchestrator.py`, engine 0.3.0, see `docs/TIMING_ENGINE_V3.md`):
 
-1. Load the deal and its parties from MARS; resolve both tickers to CIKs on EDGAR.
-2. Load press-release facts and merger terms from MARS. Fall back to EDGAR plus an LLM
-   when MARS has no usable row and the LLM leg is on.
-3. Read competitive overlap from `deal_competitive_analysis`.
-4. Find three groups of comparable deals (acquirer history, sector, size).
-5. Map required jurisdictions and run a state machine for each (HSR, EC, CMA, SAMR,
-   CFIUS, ACCC, and a generic machine for everything else).
-6. Compute milestone intervals from the comparables, the guidance anchor, and the
-   milestones already observed on this deal.
-7. Sample a Monte Carlo mixture of three tracks: mechanism 0.35 (the later of regulatory
-   clearance and shareholder vote, plus the closing gap), corpus 0.25 (a fitted duration
-   model in `config/calibration.json`), guidance 0.40 (guidance midpoint plus fitted
-   residuals). Samples earlier than today are dropped and no percentile is earlier than
-   tomorrow.
-8. Compare the P50 with the guidance anchor, then insert the row.
+1. **Base timing: guidance.** Load the deal and its parties, then its closing guidance:
+   `closing_guidance_companies`, else `closing_guidance_arbjournal`, else
+   `date_expected_close`. The text is parsed to a window (earliest, latest, midpoint).
+   Values such as "TBD (No DMA)" are skipped.
+2. **Comparables.** The acquirer's prior deals (matched on party id or CIK, not on the
+   name) and recent deals in the same industry; size-matched deals only when those two
+   hold fewer than five deals. Every review those deals went through is read and
+   summarised: which approvals they needed, filing lag and review length per approval,
+   how often a review was extended, and what separated the slow deals from the fast ones.
+3. **Approvals map.** One entry per approval, strongest source first:
+   `regulatory_reviews` (all families and jurisdictions), approvals named in the latest
+   reviewed merger filing (`filing_reviews`, with DMA file-by wording), `deal_conditions`,
+   revenue by geography against turnover thresholds, comparable precedent (a suggestion
+   with a probability, never a requirement), population rates, and the HSR default for a
+   deal with a US party. A `not_applicable` review vetoes the approval in every lower
+   layer. Precedent and population rates are skipped once a filing has listed the
+   approvals. Each entry carries its status and dates.
+4. **Vote track.** `shareholder_votes` and the proxy / S-4 / tender rows of
+   `deal_milestones`: a held vote, a scheduled meeting, or an estimate from the proxy
+   filing date.
+5. **Base timeline, then review risk.** Each approval gets a filing day (actual, else
+   MARS expected filing date, else DMA file-by date, else the comparables' filing lag,
+   else the typical lag for that review) and a clearance day (actual, else the stated
+   waiting-period expiry, else a review drawn from its state machine: HSR, EC, CMA, SAMR,
+   CFIUS, ACCC, or a generic machine timed by `config/review_profiles.py`). Extended
+   reviews (second request, phase 2) are drawn with their probability. The close is
+   sampled as `max(guidance midpoint + historical guidance error, floor)`, where the
+   floor is the latest of the dated approvals, any approval that runs extended in that
+   draw, and a dated vote, plus the DMA closing gap. With no usable guidance the base is
+   a mix of the modelled schedule (0.6) and the fitted duration model (0.4). When every
+   approval is in and the vote has a date, the schedule itself is the estimate. Open
+   reviews and the close are conditioned on happening after today.
+6. **Check and store.** Guidance is compared with the approvals schedule on its own
+   (`aligned`, `schedule_ahead`, `schedule_past_guidance`, `guidance_passed`,
+   `no_guidance`); the share of the distribution that closes by the outside date is
+   reported and a P50 or P75 past it is flagged. The row is inserted with the guidance
+   used, each approval's source and dates, and the comparables summary in
+   `input_snapshot_ref`.
 
-The outside date is loaded and shown in the report text. It does not enter the
-distribution.
+The outside date is a flag, not a cap: it does not move the percentiles.
+
+**Revenue by geography is not in MARS yet** (checked 2026-12-22). The read is
+`db/queries_approvals.py: load_geographic_revenue`; set `GEOGRAPHIC_REVENUE_SQL` there
+when the table lands. Until then the turnover layer runs only on 10-K segments parsed by
+the LLM leg, when that leg is on.
 
 ## What it reads from MARS and what it writes
 
@@ -72,18 +99,21 @@ distribution.
 
 | Table | Used for |
 |---|---|
-| `deals` | status, announcement date, value, consideration, sector, attitude, the three `closing_guidance_*` columns, `actual_completion_date` (scoring) |
-| `deal_parties`, `party_entities` | names, tickers, party type, domicile |
-| `regulatory_reviews` | which jurisdictions apply (by `jurisdiction_code` and `review_status`); review history of comparable deals |
-| `deal_conditions` | further required approvals, by condition name |
-| `deal_milestones` | observed `antitrust_filing`, `antitrust_clearance`, `shareholder_vote` dates on the deal; milestone intervals of comparables |
+| `deals` | status, announcement date, agreement date, value, consideration, sector, attitude, `closing_guidance_companies` / `_arbjournal` / `_dma`, `date_expected_close`, `actual_completion_date` (scoring) |
+| `deal_parties`, `party_entities` | names, tickers, CIK, party id, party type, domicile |
+| `regulatory_reviews` | every review of the deal: family, jurisdiction, regulator, status, `source`, filing / expected filing / clearance dates, phase deadlines; every review of the comparable deals |
+| `filing_reviews` | approvals named in the latest reviewed merger filing, their filing and clearance dates, DMA file-by wording |
+| `deal_conditions` | further required approvals; dates only when nothing else names the approval |
+| `shareholder_votes` | meeting date, status and result |
+| `deal_milestones` | proxy, S-4, tender and vote dates of the deal; milestone intervals of comparables |
 | `deal_outside_date_mechanics`, `deal_protections`, `deal_break_fees` | outside date, efforts standard, ticking fee, fees |
 | `deal_competitive_analysis` | overlap level and risk rating |
 | `deal_litigation` | enforcement climate |
 | `timing_predictions`, `v_latest_timing_prediction` | its own output |
 
-It does not read `shareholder_votes`, `deal_source_filings`, `filing_reviews`,
-`deals.audit_locked_at` or any `source` column.
+It does not read `deal_source_filings` or `deals.audit_locked_at`. The journal's
+`antitrust_filing` / `antitrust_clearance` milestones are no longer read for the deal
+being predicted (they carry dates from before the deal was announced).
 
 **Writes.** Only `timing_predictions`.
 
@@ -161,11 +191,11 @@ weights and base rates. It is a committed file produced by `scripts/fit_model.py
 | `pipeline/` | Orchestrator and the numbered steps |
 | `db/` | Connection pool, writer attribution, queries |
 | `state_machines/` | Per-jurisdiction review models |
-| `scoring/` | Monte Carlo distribution, duration model, similarity, climate |
+| `scoring/` | Approval schedule sampling, close distribution, duration model, similarity, climate |
 | `parsers/` | LLM extraction of press releases, 10-Ks and merger agreements |
 | `models/`, `output/`, `config/` | Data models, report rendering, settings and calibration |
 | `scripts/` | Batch, scoring, backtest, fitting and deploy scripts |
-| `docs/` | Engine notes (`PREDICTION_ENGINE_V2.md`, `REGULATORY_APPLICABILITY.md`) |
+| `docs/` | Engine notes (`TIMING_ENGINE_V3.md`, `PREDICTION_ENGINE_V2.md`, `REGULATORY_APPLICABILITY.md`) |
 | `tests/` | Unit tests; none needs a database |
 
 ## Tests
@@ -175,19 +205,28 @@ pip install -e ".[dev]"
 python -m pytest -m "not integration and not requires_network"
 ```
 
-Result on 2026-12-11 at commit `7fca2df`: 174 passed, 2 skipped, 1 deselected. The tests
-need no database and no network. `sec_api_tools` (AF-SECAPI) must be importable.
+Result on 2026-12-22 (engine 0.3.0): 262 passed, 2 skipped, 1 deselected. The tests need
+no database and no network. `tests/test_engine_v3.py` runs the engine on three Active
+deals as MARS held them that day (`tests/fixtures/engine_v3_deals.py`).
+
+**Not yet verified for engine 0.3.0:** the backtest and a full `fit_model` run. Both need
+a database connection. The guidance residuals in `config/calibration.json` were refitted
+on a one-in-three sample of closed deals; see the caveat under Known defects.
 
 ## Known defects (2026-12-11 audit)
 
 - **TA-01 (P0), fixed 2026-12-11** Jurisdiction applicability was tested as `review_status != 'not_filed'`. Now (`db/review_status.py`): for the deal being predicted `not_applicable` never applies and `not_filed` applies only with evidence that the review is required (`source = 'filing'`, an expected filing date, a review event, or a same-jurisdiction `deal_conditions` row); historical cohorts count neither status. Evidence-free `not_filed` placeholders written before 2026-10-20 are still in MARS (350 of the 401 `not_filed` rows on Active deals on 2026-12-11) and stay ignored. A `not_applicable` row does not yet veto a jurisdiction that another layer adds (for example the HSR default).
 - **TA-02 (P0), fixed 2026-12-11** A failed insert into `timing_predictions` was caught and only logged. Now it raises `PredictionNotStoredError`: `POST /predict/{deal_pk}` answers 500 with `detail.error = "prediction_not_stored"`, and `batch_run` lists the deal as `FAIL NOT-STORED` and exits 1.
-- **TA-03 (P1)** `regulatory_reviews` is read by `jurisdiction_code` alone. `review_family` and `source` are ignored and only `US`, `EU`, `GB`, `CN` and `CFIUS` are mapped, so a non-antitrust row starts an antitrust state machine, rows for other countries are not seen, and comparable deals with several rows per code are duplicated.
-- **TA-04 (P1)** Progress on a deal is read only from `deal_milestones` dates that the journal parser writes. Clearance dates and statuses in `regulatory_reviews` and everything in `shareholder_votes` are never read.
-- **TA-05 (P1)** One observed `antitrust_clearance` milestone replaces the whole regulatory constraint; reviews still pending in other jurisdictions are no longer modelled.
-- **TA-06 (P1)** An unmapped multi-word condition name produces two jurisdiction keys (for example `MEXICO_ANTITRUST` and `MEXICO ANTITRUST`), so one review is simulated twice.
-- **TA-07 (P1)** The guidance reconciliation is not independent: the P50 it compares with guidance already contains guidance at weight 0.40. When the model is slower than guidance, `unexplained_days` is always 0. `guidance_source` is always `"both"`.
-- **TA-08 (P1)** The guidance parser reads an explicit date such as `4/1/2026`, and wording such as "fourth quarter of 2026", as the whole year (midpoint 2 July).
+- **TA-03 (P1), fixed 2026-12-22** `regulatory_reviews` is read with `review_family`, `source`, regulator and all jurisdiction codes; each review maps to one approval key (`pipeline/step5_regulatory_map.py: approval_key`). Comparable joins are limited to antitrust rows and deduplicated per deal.
+- **TA-04 (P1), fixed 2026-12-22** Progress is read from `regulatory_reviews` (status, filing, expected filing and clearance dates), `filing_reviews` and `shareholder_votes`. A filing's dates replace journal dates.
+- **TA-05 (P1), fixed 2026-12-22** A clearance closes only its own review; every other open review is still sampled.
+- **TA-06 (P1), fixed 2026-12-22** Condition names, review rows and filing approvals share one key per approval. The catch-all "Other Antitrust" condition is dropped when a specific antitrust approval is known.
+- **TA-07 (P1), fixed 2026-12-22** Guidance is compared with the approvals schedule, which does not contain it. `guidance_source` is the column the guidance came from. The flags changed: `model_faster`, `model_slower` and `opportunity` are gone; see the pipeline section for the new ones.
+- **TA-08 (P1), fixed 2026-12-22** The guidance parser reads explicit dates, spelled-out quarters, months, seasons, ranges and "end of" wording.
+- **TA-01 follow-up, fixed 2026-12-22** A `not_applicable` review now vetoes the approval in every lower layer, the HSR default included.
+- **TA-11 (P1), new** The guidance residuals are those of final guidance. MARS keeps a deal's latest guidance, not its history, so the fitted error understates how far early guidance slips and P75/P90 are likely too tight on young deals. Needs point-in-time guidance, or a check of `score_predictions --report` once engine 0.3.0 rows have closed.
+- **TA-12 (P1), new** The turnover thresholds in `config/constants.py` and the review profiles in `config/review_profiles.py` are screens; several profiles rest on fewer than 30 reviews. Verify the thresholds before relying on an approval they add.
+- **TA-13 (P2), new** DMA file-by dates are parsed only from clauses that name a number of days. `regulatory_reviews.expected_filing_date` covered 38 Active deals on 2026-12-22, almost all HSR.
 - **TA-09 (P1)** A prediction is scored once. If the deal's status or completion date is corrected afterwards, the scored row keeps the old date, errors and `actual_outcome`.
 - **TA-10 (P1)** The LLM leg is on by default in the deploy script, has no cache and no spend limit, and re-parses both companies' 10-Ks for every deal on every run.
 

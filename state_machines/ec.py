@@ -35,6 +35,9 @@ class ECStateMachine(BaseRegulatoryStateMachine):
     def jurisdiction(self) -> JurisdictionName:
         return JurisdictionName.EC
 
+    def pre_filing_states(self) -> set[str]:
+        return {"not_filed", "pre_notification"}
+
     def terminal_states(self) -> set[str]:
         return {
             "phase_1_cleared_unconditionally", "phase_1_cleared_with_commitments",
