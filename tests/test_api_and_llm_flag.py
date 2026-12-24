@@ -40,7 +40,7 @@ def test_report_to_result_accepts_riskflag_objects():
     assert res.target == "ACV Auctions Inc." and res.acquirer == "Copart, Inc."
     assert res.p50_date == "2026-12-19" and res.p90_date == "2027-05-18"
     assert res.critical_path == "CFIUS"
-    assert res.model_version == PredictionRecord.model_fields["model_version"].default == "0.2.0"
+    assert res.model_version == PredictionRecord.model_fields["model_version"].default == "0.3.0"
     assert res.prediction_id == "1d66d500-5ab2-4a17-8801-2de026fc32df"
     assert res.guidance_flag == "opportunity"
     assert res.risk_flags == [{

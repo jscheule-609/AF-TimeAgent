@@ -12,7 +12,10 @@ from models.timeline import DealTimingReport
 from pipeline.step0_validation import validate_deal
 from pipeline.step1_press_release import parse_deal_press_release
 from pipeline.step2_document_ingestion import ingest_documents
-from pipeline.step3_comparables import find_comparables
+from pipeline.orchestrator import snapshot_extra
+from pipeline.step3_comparables import (
+    approval_lags_from_summary, find_comparables, summarize_comparables,
+)
 from pipeline.step4_antitrust import assess_antitrust_overlap
 from pipeline.step5_regulatory_map import map_jurisdictions
 from pipeline.step5_5_state_machine import simulate_regulatory_paths
@@ -89,6 +92,8 @@ async def run_backtest_deal(
                 f"{group.source.value} group"
             )
 
+    comparable_summary = await summarize_comparables(comparable_groups)
+
     total_comps = sum(g.count for g in comparable_groups)
     logger.info(
         f"Stage 2 — Overlap: "
@@ -102,6 +107,8 @@ async def run_backtest_deal(
         tenk_acquirer, tenk_target,
         merger_agreement, comparable_groups,
         mars_deal_pk=None,  # Backtest: no MARS shortcuts
+        deal_params=deal_params,
+        comparable_summary=comparable_summary,
     )
 
     simulation = await simulate_regulatory_paths(
@@ -134,11 +141,11 @@ async def run_backtest_deal(
     # ── Stage 3c: Guidance anchor (production parity) ────
     # Guidance was public on announcement day — reading it is
     # NOT leakage; it is exactly what a live prediction sees.
-    guidance_anchor = None
+    guidance_window = None
     dma_close_gap = 3
     try:
         from pipeline.step2b_guidance_anchor import (
-            load_guidance_anchor,
+            load_guidance_window,
             parse_dma_close_gap_days,
         )
         from db.connection import get_pool
@@ -153,16 +160,18 @@ async def run_backtest_deal(
             dma_close_gap = parse_dma_close_gap_days(
                 dma_row["closing_guidance_dma"],
             )
-        guidance_anchor = await load_guidance_anchor(
+        guidance_window = await load_guidance_window(
             exclude_deal_pk,
             deal_params.announcement_date,
         )
     except Exception as e:
-        logger.warning(f"Guidance anchor load failed: {e}")
+        logger.warning(f"Guidance load failed: {e}")
+    guidance_anchor = guidance_window.midpoint if guidance_window else None
 
     # ── Stage 4: Timeline assembly ───────────────────────
-    # as_of=None → day-0 prediction: no elapsed-time
-    # conditioning, no today-floor, no observed milestones.
+    # as_of=None → day-0 prediction: no elapsed-time conditioning, no
+    # today-floor, and none of the deal's own filing, clearance or vote
+    # dates (the approvals map above was built blind to them).
     report = await assemble_timeline(
         simulation, press_release_data,
         merger_agreement, deal_params,
@@ -170,10 +179,25 @@ async def run_backtest_deal(
         guidance_anchor=guidance_anchor,
         dma_close_gap=dma_close_gap,
         as_of=None,
+        guidance_window=guidance_window,
+        approval_lags=approval_lags_from_summary(comparable_summary),
     )
     report.overlap_type = overlap_assessment.overlap_type
     report.overlap_severity = overlap_assessment.overlap_severity
     report.comparable_deals_used = total_comps
+    report.comparable_summary = comparable_summary
+
+    try:
+        from pipeline.step8_guidance_reconciliation import (
+            reconcile_with_guidance,
+        )
+        report = await reconcile_with_guidance(
+            report, guidance_anchor, deal_params, merger_agreement,
+            simulation, comparable_groups, timeline_stats,
+            guidance_window=guidance_window, as_of=None,
+        )
+    except Exception as e:
+        logger.warning(f"Guidance reconciliation failed: {e}")
 
     # Log prediction.  Append-only: a new row per run.  With persistence
     # on, a row that was not written fails this deal (TA-02); run with
@@ -188,8 +212,11 @@ async def run_backtest_deal(
                 comparable_deal_pks=[
                     d.deal_pk for g in comparable_groups for d in g.deals
                 ],
-                extra={"backtest": True, "as_of": None,
-                       "guidance_anchor": guidance_anchor},
+                extra=snapshot_extra(
+                    report, as_of=None, guidance_window=guidance_window,
+                    regulatory_map=regulatory_map,
+                    backtest=True,
+                ),
             )
             await log_prediction(
                 report, exclude_deal_pk, input_snapshot_ref=snapshot_ref,

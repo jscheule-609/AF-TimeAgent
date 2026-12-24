@@ -294,4 +294,5 @@ def test_batch_run_cli_exits_with_the_batch_status():
     """The entry line hands main()'s status to the shell (running it
     needs a database, so the line is asserted as text)."""
     source = open(batch_run.__file__, encoding="utf-8").read()
-    assert "sys.exit(asyncio.run(main(quiet=parser.parse_args().quiet)))" in source
+    assert "sys.exit(asyncio.run(main(quiet=args.quiet)))" in source
+    assert "sys.exit(asyncio.run(dry_run(" in source

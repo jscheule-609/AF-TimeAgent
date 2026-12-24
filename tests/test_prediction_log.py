@@ -73,7 +73,7 @@ async def test_log_prediction_persists_jurisdictions_modeled(monkeypatch):
     assert stored["deal_pk"] == 123
     assert stored["jurisdictions_modeled"] == ["HSR", "EC", "STATE_PUC_CA"]
     assert stored["predicted_critical_path"] == "EC"
-    assert stored["model_version"] == "0.2.0"
+    assert stored["model_version"] == "0.3.0"
 
 
 def test_report_default_is_empty_list():

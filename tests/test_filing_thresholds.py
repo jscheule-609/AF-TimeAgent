@@ -138,9 +138,7 @@ async def test_comparables_cannot_add_a_ruled_out_review(monkeypatch, target, ha
         return {}
 
     monkeypatch.setattr("db.queries_annual_reports.load_annual_reports", reports)
-    monkeypatch.setattr("db.read_autoresearch.load_regulatory_flags_from_mars", nothing)
-    monkeypatch.setattr(step5_regulatory_map, "_check_deal_conditions", nothing)
-    monkeypatch.setattr(step5_regulatory_map, "_infer_conditions_from_comps", nothing)
+    monkeypatch.setattr("db.queries_approvals.load_approval_facts", nothing)
     monkeypatch.setattr("config.calibration.get_rate", lambda key: None)
     comps = [SimpleNamespace(deals=[SimpleNamespace(deal_pk=i, jurisdictions_required=["EC"])
                                     for i in range(3)])]

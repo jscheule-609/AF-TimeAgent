@@ -59,6 +59,14 @@ class PathOutcome(BaseModel):
     total_duration_days_p90: int
     path_probability: float
     is_terminal_clear: bool
+    # Days of the path spent before the filing is made (pre-notification,
+    # filing lag); total - pre_filing = the review itself.
+    pre_filing_days_p50: int = 0
+    pre_filing_days_p75: int = 0
+    pre_filing_days_p90: int = 0
+    # The path runs through an extended review (second request, phase 2,
+    # investigation, litigation).
+    is_extended: bool = False
 
 
 class JurisdictionSimulation(BaseModel):
@@ -77,6 +85,16 @@ class JurisdictionSimulation(BaseModel):
     expected_duration_days_p90: int
     contractual_filing_deadline: Optional[date] = None
     contractual_filing_deadline_days: Optional[int] = None
+    # Facts about this approval copied from the JurisdictionRequirement
+    # (see models.regulatory): where the review stands and its known dates.
+    status: str = "not_filed"
+    filing_date: Optional[date] = None
+    expected_filing_date: Optional[date] = None
+    expected_filing_basis: Optional[str] = None
+    extended_start_date: Optional[date] = None
+    review_deadline: Optional[date] = None
+    clearance_date: Optional[date] = None
+    regulator: Optional[str] = None
 
     @model_validator(mode="after")
     def derive_applicability(self) -> "JurisdictionSimulation":

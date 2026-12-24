@@ -23,6 +23,7 @@ from scoring.climate import assess_regulatory_climate
 from scoring.deal_size import blend_size_rate
 from config.calibration import load_calibration
 from config.settings import Settings
+from config.review_profiles import get_review_profile
 
 logger = logging.getLogger(__name__)
 
@@ -69,12 +70,28 @@ async def simulate_regulatory_paths(
     simulations: list[JurisdictionSimulation] = []
 
     for req in regulatory_map:
-        machine_class = MACHINE_MAP.get(req.jurisdiction, GenericStateMachine)
-        machine = machine_class()
+        machine_class = MACHINE_MAP.get(req.jurisdiction)
+        if machine_class is not None:
+            machine = machine_class()
+        else:
+            # No machine of its own: a generic review timed by the
+            # profile of this kind of approval (config.review_profiles).
+            machine = GenericStateMachine(
+                profile=get_review_profile(
+                    req.jurisdiction, req.review_family,
+                ),
+            )
 
-        # Get contractual filing deadline
+        # Contractual filing deadline: the DMA file-by date when MARS or
+        # the agreement gives one.
         filing_deadline_days = None
-        if merger_agreement:
+        if (req.expected_filing_date
+                and req.expected_filing_basis == "dma_deadline"):
+            filing_deadline_days = max(
+                (req.expected_filing_date
+                 - deal_params.announcement_date).days, 0,
+            )
+        elif merger_agreement:
             if req.jurisdiction == "HSR":
                 filing_deadline_days = merger_agreement.hsr_filing_deadline_days
             elif req.jurisdiction == "EC":
@@ -95,6 +112,29 @@ async def simulate_regulatory_paths(
             sim.applicability = req.applicability
             sim.source_of_requirement = req.source
             sim.jurisdiction_label = req.jurisdiction
+            # What MARS knows about the approval travels with it.
+            sim.status = req.status
+            sim.filing_date = req.filing_date
+            sim.expected_filing_date = req.expected_filing_date
+            sim.expected_filing_basis = req.expected_filing_basis
+            sim.extended_start_date = req.extended_start_date
+            sim.review_deadline = req.review_deadline
+            sim.clearance_date = req.clearance_date
+            sim.regulator = req.regulator
+            if req.status == "extended":
+                # Already in phase 2 / second request: only the extended
+                # paths are left.
+                ext_paths = [p for p in sim.possible_paths if p.is_extended]
+                total_ext = sum(p.path_probability for p in ext_paths)
+                if ext_paths and total_ext > 0:
+                    for p in ext_paths:
+                        p.path_probability /= total_ext
+                    sim.possible_paths = ext_paths
+                    (
+                        sim.expected_duration_days_p50,
+                        sim.expected_duration_days_p75,
+                        sim.expected_duration_days_p90,
+                    ) = expected_path_durations(sim.possible_paths)
             if sim.applicability < 1.0:
                 # Enumeration can prune tiny branches: normalize the retained
                 # conditional paths before assigning exactly p to applicability.

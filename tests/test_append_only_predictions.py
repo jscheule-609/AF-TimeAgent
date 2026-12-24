@@ -150,7 +150,7 @@ async def test_log_prediction_new_id_per_run_and_passes_run_columns(monkeypatch)
     ref = rec["input_snapshot_ref"]
     assert set(ref) >= {"deal_updated_at", "comparable_deal_pks",
                         "model_version", "guidance_source"}
-    assert ref["model_version"] == "0.2.0"
+    assert ref["model_version"] == "0.3.0"
     assert ref["guidance_source"] == "both"
 
 
@@ -162,7 +162,7 @@ def test_build_input_snapshot_ref_minimum_keys():
     )
     assert ref["deal_updated_at"] == ts
     assert ref["comparable_deal_pks"] == [3, 9]
-    assert ref["model_version"] == "0.2.0"
+    assert ref["model_version"] == "0.3.0"
     assert ref["guidance_source"] is None
     assert ref["as_of"] == date(2026, 10, 31)
     assert "calibration_fingerprint" in ref
