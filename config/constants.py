@@ -2,6 +2,7 @@
 Statutory timelines, jurisdiction parameters, and regulatory constants.
 These are LEGAL FACTS, not estimates — they define the state machine clocks.
 """
+from datetime import date
 
 # ═══════════════════════════════════════════════════════════
 # HSR (Hart-Scott-Rodino) — US Antitrust
@@ -103,47 +104,64 @@ DEAL_SIZE_BUCKETS = {
 MIN_ACTIVATION_RATE_THRESHOLD = 0.03
 
 # ═══════════════════════════════════════════════════════════
-# Geographic Revenue Thresholds for Jurisdictional Triggers
+# Merger Filing Thresholds (scoring/filing_thresholds.py)
 # ═══════════════════════════════════════════════════════════
-# Turnover tests in local currency.  They are screens on coarse 10-K
-# segments, not legal advice: a test that is met makes the approval
-# "likely", never "required".  Check the figures against the current
-# rules before relying on one (last reviewed 2026-12).
-JURISDICTION_REVENUE_THRESHOLDS = {
-    "HSR": {
-        "combined_assets_or_revenue_usd": 111_400_000,
-        "size_of_person_usd": 222_700_000,
-    },
-    "EC": {
-        "combined_worldwide_turnover_eur": 5_000_000_000,
-        "eu_turnover_each_party_eur": 250_000_000,
-    },
-    "CMA": {
-        # Target UK turnover; GBP 100M since 1 January 2025 (DMCC Act),
-        # GBP 70M before.
-        "uk_turnover_gbp": 100_000_000,
-        "share_of_supply_pct": 25,
-    },
-    "SAMR": {
-        # State Council revision in force 22 January 2024 (was CNY 10bn
-        # combined / CNY 400M each).
-        "combined_worldwide_turnover_cny": 12_000_000_000,
-        "china_turnover_each_party_cny": 800_000_000,
-    },
-    "DE": {
-        "combined_worldwide_turnover_eur": 500_000_000,
-        "domestic_turnover_first_party_eur": 50_000_000,
-        "domestic_turnover_second_party_eur": 17_500_000,
-    },
-    "JP": {
-        "acquirer_domestic_turnover_jpy": 20_000_000_000,
-        "target_domestic_turnover_jpy": 5_000_000_000,
-    },
-    "BR": {
-        "brazil_turnover_first_party_brl": 750_000_000,
-        "brazil_turnover_second_party_brl": 75_000_000,
-    },
-    "KR": {
-        "korea_turnover_each_party_krw": 30_000_000_000,
-    },
+# Newest first; the entry in force at announcement applies.
+#   EC    https://competition-policy.ec.europa.eu/mergers/procedures_en
+#   SAMR  https://www.skadden.com/insights/publications/2024/01/china-increases-merger-filing-thresholds
+#   CMA   https://www.aoshearman.com/en/insights/uk-finalizes-new-consumer-antitrust-and-digital-markets-regime/merger-control-reforms
+FILING_THRESHOLDS = {
+    "EC": [
+        {"from": date.min, "routes": [
+            {"worldwide_eur": 5_000_000_000, "each_eu_eur": 250_000_000},
+            {"worldwide_eur": 2_500_000_000, "each_eu_eur": 100_000_000},
+        ]},
+    ],
+    "SAMR": [
+        {"from": date(2024, 1, 26), "worldwide_cny": 12_000_000_000,
+         "combined_china_cny": 4_000_000_000, "each_china_cny": 800_000_000},
+        {"from": date.min, "worldwide_cny": 10_000_000_000,
+         "combined_china_cny": 2_000_000_000, "each_china_cny": 400_000_000},
+    ],
+    # The share-of-supply test is not modelled: annual reports do not give shares.
+    "CMA": [
+        {"from": date(2025, 1, 1), "target_uk_gbp": 100_000_000},
+        {"from": date.min, "target_uk_gbp": 70_000_000},
+    ],
+}
+
+# How often the review happened when the threshold check gave this verdict, in
+# the 154-deal test (docs/FILING_THRESHOLDS.md). Used as the probability that
+# the review applies. EC "unlikely" had 0 of 3: too few for a rate.
+FILING_THRESHOLD_RATES = {
+    ("EC", "met"): 0.80, ("EC", "likely"): 0.80,
+    ("SAMR", "met"): 0.74, ("SAMR", "likely"): 0.74, ("SAMR", "unlikely"): 0.23,
+    ("CMA", "met"): 0.12, ("CMA", "likely"): 0.12,
+}
+
+# Units of currency per US dollar, yearly averages:
+# https://www.irs.gov/individuals/international-taxpayers/yearly-average-currency-exchange-rates
+# A year outside the table uses the nearest one. Add a year each January.
+_FX_YEARS = (2021, 2022, 2023, 2024, 2025)
+FX_PER_USD = {
+    currency: dict(zip(_FX_YEARS, rates))
+    for currency, rates in {
+        "EUR": (0.846, 0.951, 0.924, 0.924, 0.886),
+        "GBP": (0.727, 0.811, 0.804, 0.783, 0.759),
+        "CNY": (6.452, 6.730, 7.075, 7.189, 7.129),
+        "JPY": (109.817, 131.454, 140.511, 151.353, 149.632),
+        "CAD": (1.254, 1.301, 1.350, 1.370, 1.398),
+        "CHF": (0.914, 0.955, 0.899, 0.881, 0.831),
+        "AUD": (1.332, 1.442, 1.506, 1.516, 1.551),
+        "SEK": (8.584, 10.122, 10.613, 10.577, 9.813),
+        "DKK": (6.290, 7.077, 6.890, 6.896, 6.617),
+        "NOK": (8.598, 9.619, 10.564, 10.756, 10.392),
+        "ILS": (3.232, 3.361, 3.687, 3.701, 3.451),
+        "BRL": (5.395, 5.165, 4.994, 5.392, 5.593),
+        "INR": (73.936, 78.598, 82.572, 83.677, 87.133),
+        "KRW": (1144.883, 1291.729, 1306.686, 1364.153, 1421.779),
+        "MXN": (20.284, 20.110, 17.733, 18.330, 19.212),
+        "TWD": (27.932, 29.813, 31.160, 32.117, 31.167),
+        "HKD": (7.773, 7.831, 7.829, 7.803, 7.796),
+    }.items()
 }

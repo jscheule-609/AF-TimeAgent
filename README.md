@@ -60,7 +60,7 @@ AF-ARB_AUTORESEARCH) and `scripts.score_predictions --apply --rescore` on Sunday
 3. **Approvals map.** One entry per approval, strongest source first:
    `regulatory_reviews` (all families and jurisdictions), approvals named in the latest
    reviewed merger filing (`filing_reviews`, with DMA file-by wording), `deal_conditions`,
-   revenue by geography against turnover thresholds, comparable precedent (a suggestion
+   regional sales against the EC, SAMR and CMA filing thresholds, comparable precedent (a suggestion
    with a probability, never a requirement), population rates, and the HSR default for a
    deal with a US party. A `not_applicable` review vetoes the approval in every lower
    layer. Precedent and population rates are skipped once a filing has listed the
@@ -89,10 +89,12 @@ AF-ARB_AUTORESEARCH) and `scripts.score_predictions --apply --rescore` on Sunday
 
 The outside date is a flag, not a cap: it does not move the percentiles.
 
-**Revenue by geography is not in MARS yet** (checked 2026-12-22). The read is
-`db/queries_approvals.py: load_geographic_revenue`; set `GEOGRAPHIC_REVENUE_SQL` there
-when the table lands. Until then the turnover layer runs only on 10-K segments parsed by
-the LLM leg, when that leg is on.
+**Revenue by geography** comes from the annual reports in MARS (`deal_annual_reports`,
+`company_annual_reports`, `company_revenue_breakdown`), compared with the EC, SAMR and
+CMA filing thresholds in force at announcement (`docs/FILING_THRESHOLDS.md`). A threshold
+that is met adds the review at its tested rate; one the parties cannot reach keeps
+comparables and population rates from adding it. Reviews recorded in MARS, including
+`not_applicable`, always outrank it. The backtest does not use it.
 
 ## What it reads from MARS and what it writes
 
@@ -105,6 +107,7 @@ the LLM leg, when that leg is on.
 | `regulatory_reviews` | every review of the deal: family, jurisdiction, regulator, status, `source`, filing / expected filing / clearance dates, phase deadlines; every review of the comparable deals |
 | `filing_reviews` | approvals named in the latest reviewed merger filing, their filing and clearance dates, DMA file-by wording |
 | `deal_conditions` | further required approvals; dates only when nothing else names the approval |
+| `deal_annual_reports`, `company_annual_reports`, `company_revenue_breakdown` | regional sales of both parties, for the EC, SAMR and CMA filing thresholds (`docs/FILING_THRESHOLDS.md`; AF-AJ migration 070, step skipped while absent) |
 | `shareholder_votes` | meeting date, status and result |
 | `deal_milestones` | proxy, S-4, tender and vote dates of the deal; milestone intervals of comparables |
 | `deal_outside_date_mechanics`, `deal_protections`, `deal_break_fees` | outside date, efforts standard, ticking fee, fees |
@@ -178,6 +181,7 @@ On the VPS the values come from `/root/af-deploy/secrets.env` through
 | `TIMEAGENT_AUTOPREDICT_MAX_AGE_DAYS` | `120` | Listener age gate. The deploy script does not pass it, so the container uses 120. |
 | `SEC_USER_AGENT` | empty | Required by the deploy script; used by AF-SECAPI. |
 | `MAX_COMPARABLES_PER_GROUP` / `COMPARABLE_LOOKBACK_YEARS` / `TIME_WEIGHT_HALF_LIFE_MONTHS` | `15` / `5` / `24` | Comparable selection. |
+| `HSR_SIZE_WEIGHT` | `0` | Weight of deal size in the US second-request rate; `0` is off, `0.5` is the tested value (`docs/DEAL_SIZE_SECOND_REQUEST.md`). The deploy script does not pass it. |
 | `GITHUB_PAT` | none | Build time only, to install AF-SECAPI. |
 
 `config/calibration.json` holds the fitted duration model, guidance residuals, track
@@ -192,11 +196,11 @@ weights and base rates. It is a committed file produced by `scripts/fit_model.py
 | `pipeline/` | Orchestrator and the numbered steps |
 | `db/` | Connection pool, writer attribution, queries |
 | `state_machines/` | Per-jurisdiction review models |
-| `scoring/` | Approval schedule sampling, close distribution, duration model, similarity, climate |
+| `scoring/` | Approval schedule sampling, close distribution, EC / SAMR / CMA filing thresholds, duration model, similarity, climate |
 | `parsers/` | LLM extraction of press releases, 10-Ks and merger agreements |
 | `models/`, `output/`, `config/` | Data models, report rendering, settings and calibration |
 | `scripts/` | Batch, scoring, backtest, fitting and deploy scripts |
-| `docs/` | Engine notes (`TIMING_ENGINE_V3.md`, `PREDICTION_ENGINE_V2.md`, `REGULATORY_APPLICABILITY.md`) |
+| `docs/` | Engine notes (`TIMING_ENGINE_V3.md`, `PREDICTION_ENGINE_V2.md`, `REGULATORY_APPLICABILITY.md`, `FILING_THRESHOLDS.md`) |
 | `tests/` | Unit tests; none needs a database |
 
 ## Tests
@@ -206,7 +210,7 @@ pip install -e ".[dev]"
 python -m pytest -m "not integration and not requires_network"
 ```
 
-Result on 2026-12-22 (engine 0.3.0): 262 passed, 2 skipped, 1 deselected. The tests need
+Result on 2026-12-24 (engine 0.3.0): 299 passed, 2 skipped, 1 deselected. The tests need
 no database and no network. `tests/test_engine_v3.py` runs the engine on three Active
 deals as MARS held them that day (`tests/fixtures/engine_v3_deals.py`).
 
@@ -226,7 +230,7 @@ on a one-in-three sample of closed deals; see the caveat under Known defects.
 - **TA-08 (P1), fixed 2026-12-22** The guidance parser reads explicit dates, spelled-out quarters, months, seasons, ranges and "end of" wording.
 - **TA-01 follow-up, fixed 2026-12-22** A `not_applicable` review now vetoes the approval in every lower layer, the HSR default included.
 - **TA-11 (P1), new** The guidance residuals are those of final guidance. MARS keeps a deal's latest guidance, not its history, so the fitted error understates how far early guidance slips and P75/P90 are likely too tight on young deals. Needs point-in-time guidance, or a check of `score_predictions --report` once engine 0.3.0 rows have closed.
-- **TA-12 (P1), new** The turnover thresholds in `config/constants.py` and the review profiles in `config/review_profiles.py` are screens; several profiles rest on fewer than 30 reviews. Verify the thresholds before relying on an approval they add.
+- **TA-12 (P2), new** Several review profiles in `config/review_profiles.py` rest on fewer than 30 reviews. Revenue thresholds cover the EC, SAMR and CMA only; other countries' reviews come from MARS rows, filings and precedent.
 - **TA-13 (P2), new** DMA file-by dates are parsed only from clauses that name a number of days. `regulatory_reviews.expected_filing_date` covered 38 Active deals on 2026-12-22, almost all HSR.
 - **TA-09 (P1)** A prediction is scored once. If the deal's status or completion date is corrected afterwards, the scored row keeps the old date, errors and `actual_outcome`.
 - **TA-10 (P1)** The LLM leg is on by default in the deploy script, has no cache and no spend limit, and re-parses both companies' 10-Ks for every deal on every run.

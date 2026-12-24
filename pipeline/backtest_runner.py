@@ -214,7 +214,7 @@ async def run_backtest_deal(
                 ],
                 extra=snapshot_extra(
                     report, as_of=None, guidance_window=guidance_window,
-                    regulatory_map=regulatory_map, geo_revenue=None,
+                    regulatory_map=regulatory_map,
                     backtest=True,
                 ),
             )

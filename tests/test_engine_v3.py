@@ -29,6 +29,7 @@ from pipeline.step5_5_state_machine import simulate_regulatory_paths
 from pipeline.step6_timeline import assemble_timeline
 from pipeline.step8_guidance_reconciliation import reconcile_with_guidance
 from scoring.distribution import build_close_distribution
+from scoring.filing_thresholds import AnnualReport, check_thresholds
 from scoring.schedule import sample_approval, vote_schedule
 from tests.fixtures import engine_v3_deals as F
 
@@ -219,26 +220,32 @@ def test_dma_file_by_clause_becomes_an_expected_filing_date():
     assert hsr.expected_filing_basis == "dma_deadline"
 
 
-def _geo(acq_eu, tgt_eu, tgt_uk=None):
-    geo = {
-        "acquirer": [{"region": "Europe", "revenue_usd": acq_eu}],
-        "target": [{"region": "Europe", "revenue_usd": tgt_eu}],
-    }
-    if tgt_uk is not None:
-        geo["target"].append({"region": "United Kingdom", "revenue_usd": tgt_uk})
-    return geo
+def _report(total_bn, **regions_bn):
+    return AnnualReport(
+        fiscal_year=2025, currency="USD", total_revenue=total_bn * 1e9,
+        regions=tuple((k, v * 1e9) for k, v in regions_bn.items()))
 
 
-def test_revenue_by_geography_adds_a_likely_approval(monkeypatch):
+BIG = _report(40, US=20, EUROPE=12, CN=8)
+
+
+def test_revenue_by_geography_adds_a_review_with_its_tested_rate(monkeypatch):
     monkeypatch.setattr("config.calibration.get_rate", lambda key: None)
+    checks = check_thresholds(BIG, _report(5, US=2, EUROPE=2, CN=1), ANN)
     reqs = {r.jurisdiction: r for r in build_requirements(
-        {}, deal_params=_params(), geo_revenue=_geo(2e9, 6e8, tgt_uk=3e8))}
+        {}, deal_params=_params(), threshold_checks=checks)}
     assert reqs["EC"].source == "revenue_threshold"
-    assert not reqs["EC"].is_required and reqs["EC"].applicability == 0.7
-    assert "CMA" in reqs
-    small = {r.jurisdiction for r in build_requirements(
-        {}, deal_params=_params(), geo_revenue=_geo(2e9, 5e7, tgt_uk=2e7))}
-    assert small == {"HSR"}
+    assert not reqs["EC"].is_required and reqs["EC"].applicability == 0.8
+    assert reqs["EC"].jurisdiction_code == "EU"
+    assert reqs["SAMR"].applicability == 0.74
+    # a not_applicable review in MARS still outranks the revenue screen
+    vetoed = {r.jurisdiction for r in build_requirements(
+        {"reviews": [F._rv("EU", "not_applicable")]},
+        deal_params=_params(), threshold_checks=checks)}
+    assert "EC" not in vetoed and "SAMR" in vetoed
+    domestic = check_thresholds(BIG, _report(5, US=5), ANN)
+    assert {r.jurisdiction for r in build_requirements(
+        {}, deal_params=_params(), threshold_checks=domestic)} == {"HSR"}
 
 
 def _comp(pk, jurisdictions, days=150, source=ComparableSource.SECTOR_MATCH,
@@ -270,10 +277,11 @@ def test_comparable_precedent_suggests_and_revenue_can_overrule(monkeypatch):
     assert not reqs["EC"].is_required          # a suggestion, never a fact
     assert reqs["EC"].applicability == 0.9
 
-    # both parties report Europe and the turnover test is missed
+    # the target sells nothing in Europe: the threshold cannot be reached
     below = {r.jurisdiction for r in build_requirements(
         {}, comparable_groups=[group], comparable_summary=summary,
-        deal_params=_params(), geo_revenue=_geo(2e9, 5e7))}
+        deal_params=_params(),
+        threshold_checks=check_thresholds(BIG, _report(5, US=5), ANN))}
     assert "EC" not in below
 
     # once a filing lists the approvals, precedent adds nothing

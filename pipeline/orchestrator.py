@@ -27,7 +27,7 @@ logger = logging.getLogger(__name__)
 
 
 def snapshot_extra(
-    report, *, as_of, guidance_window, regulatory_map, geo_revenue,
+    report, *, as_of, guidance_window, regulatory_map,
     backtest: bool = False,
 ) -> dict:
     """What the prediction was computed from, for input_snapshot_ref:
@@ -58,9 +58,10 @@ def snapshot_extra(
             }
             for r in regulatory_map
         ],
-        "geographic_revenue_source": (
-            "mars" if geo_revenue else "not_in_mars"
-        ),
+        "filing_thresholds": {
+            r.jurisdiction: (r.revenue_data or {}).get("verdict")
+            for r in regulatory_map if r.source == "revenue_threshold"
+        },
         "comparable_summary": summary,
     }
     if backtest:
@@ -143,7 +144,6 @@ async def run_timing_estimation(
     as_of = _date.today()
     guidance_window = None
     facts = None
-    geo_revenue = None
     dma_close_gap = 3
     if deal_params.mars_deal_pk:
         try:
@@ -156,13 +156,8 @@ async def run_timing_estimation(
         except Exception as e:
             logger.warning(f"Guidance load failed: {e}")
         try:
-            from db.queries_approvals import (
-                load_approval_facts, load_geographic_revenue,
-            )
+            from db.queries_approvals import load_approval_facts
             facts = await load_approval_facts(deal_params.mars_deal_pk)
-            geo_revenue = await load_geographic_revenue(
-                deal_params.mars_deal_pk,
-            )
             dma_text = (facts.get("deal") or {}).get("closing_guidance_dma")
             if dma_text:
                 dma_close_gap = parse_dma_close_gap_days(dma_text)
@@ -217,7 +212,6 @@ async def run_timing_estimation(
             mars_deal_pk=deal_params.mars_deal_pk,
             deal_params=deal_params,
             facts=facts,
-            geo_revenue=geo_revenue,
             comparable_summary=comparable_summary,
         )
         logger.info(
@@ -340,7 +334,6 @@ async def run_timing_estimation(
             extra=snapshot_extra(
                 report, as_of=as_of, guidance_window=guidance_window,
                 regulatory_map=regulatory_map,
-                geo_revenue=geo_revenue,
             ),
         )
         await log_prediction(

@@ -20,6 +20,9 @@ from state_machines.cfius import CFIUSStateMachine
 from state_machines.accc import ACCCStateMachine
 from state_machines.generic import GenericStateMachine
 from scoring.climate import assess_regulatory_climate
+from scoring.deal_size import blend_size_rate
+from config.calibration import load_calibration
+from config.settings import Settings
 from config.review_profiles import get_review_profile
 
 logger = logging.getLogger(__name__)
@@ -56,6 +59,12 @@ async def simulate_regulatory_paths(
 
     # Aggregate comparable stats across all groups
     comparable_stats = _aggregate_comparable_stats(comparable_groups)
+    comparable_stats["second_request_rate"] = blend_size_rate(
+        comparable_stats["second_request_rate"],
+        getattr(deal_params, "deal_value_usd", None),
+        load_calibration().get("hsr", {}).get("size_model"),
+        Settings().hsr_size_weight,
+    )
 
     # Run simulation for every mapped jurisdiction
     simulations: list[JurisdictionSimulation] = []

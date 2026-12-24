@@ -17,9 +17,11 @@ overrides one.
      the DMA file-by wording.
   3. ``deal_conditions``      closing conditions from the journal parser.
   4. merger agreement         approvals parsed from the agreement.
-  5. geographic revenue       turnover thresholds, in both directions: a
-     threshold that is met adds a likely approval, one that is clearly
-     missed drops a precedent suggestion.
+  5. revenue by geography     regional sales in the annual reports (MARS)
+     against the EC, SAMR and CMA filing thresholds
+     (scoring/filing_thresholds.py): a threshold that is met adds the
+     review with its tested rate, one that cannot be reached keeps
+     precedent and population rates from adding it.
   6. comparable precedent     a suggestion only (never "required"), and
      only while no filing has listed the deal's approvals.
   7. population rates         SAMR / CFIUS tail risk, same condition.
@@ -31,7 +33,7 @@ from datetime import date, timedelta
 from typing import Optional
 
 from config.constants import (
-    JURISDICTION_REVENUE_THRESHOLDS,
+    FILING_THRESHOLD_RATES,
     MIN_ACTIVATION_RATE_THRESHOLD,
 )
 from db.review_status import NOT_APPLICABLE, review_applies
@@ -39,6 +41,7 @@ from models.comparables import ComparableGroup
 from models.deal import DealParameters
 from models.documents import ParsedMergerAgreement, ParsedTenK
 from models.regulatory import JurisdictionRequirement
+from scoring.filing_thresholds import ThresholdCheck, check_thresholds
 
 logger = logging.getLogger(__name__)
 
@@ -582,57 +585,76 @@ def _apply_conditions(
         )
 
 
-# ── Layer 5: geographic revenue ─────────────────────────
+# ── Layer 5: revenue by geography ───────────────────────
 
-# Region label fragments → the jurisdiction bucket they report on.
-# 10-K segments are coarse ("EMEA", "Asia Pacific"): a bucket is only
-# matched when the label names it.
-_REGION_BUCKETS = {
-    "EU": ("europe", "emea", "european union", " eu ", "eurozone"),
-    "GB": ("united kingdom", " uk ", "great britain", "u.k."),
-    "CN": ("china", "prc", "greater china"),
-    "DE": ("germany",),
-    "JP": ("japan",),
-    "BR": ("brazil",),
-    "KR": ("korea",),
-}
-
-# (key, family, bucket, rule) — rule(acquirer_rev, target_rev, th) → bool
-_REVENUE_TESTS = (
-    ("EC", "antitrust", "EU", "EC",
-     lambda a, t, th: a > th["eu_turnover_each_party_eur"]
-     and t > th["eu_turnover_each_party_eur"]),
-    ("CMA", "antitrust", "GB", "CMA",
-     lambda a, t, th: t > th["uk_turnover_gbp"]),
-    ("SAMR", "antitrust", "CN", "SAMR",
-     lambda a, t, th: a > th["china_turnover_each_party_cny"] / 7.2
-     and t > th["china_turnover_each_party_cny"] / 7.2),
-    ("DE_ANTITRUST", "antitrust", "DE", "DE",
-     lambda a, t, th: max(a, t) > th["domestic_turnover_first_party_eur"]
-     and min(a, t) > th["domestic_turnover_second_party_eur"]),
-    ("JP_ANTITRUST", "antitrust", "JP", "JP",
-     lambda a, t, th: a > th["acquirer_domestic_turnover_jpy"] / 150
-     and t > th["target_domestic_turnover_jpy"] / 150),
-    ("BR_ANTITRUST", "antitrust", "BR", "BR",
-     lambda a, t, th: max(a, t) > th["brazil_turnover_first_party_brl"] / 5.5
-     and min(a, t) > th["brazil_turnover_second_party_brl"] / 5.5),
-    ("KR_ANTITRUST", "antitrust", "KR", "KR",
-     lambda a, t, th: min(a, t) > th["korea_turnover_each_party_krw"] / 1400),
-)
+_THRESHOLD_CODES = {"EC": "EU", "SAMR": "CN", "CMA": "GB"}
 
 
-def _bucket_revenue(segments: list[dict], bucket: str) -> Optional[float]:
-    """Revenue the segments report for a bucket; None when no segment
-    names the bucket (unknown, not zero)."""
-    fragments = _REGION_BUCKETS[bucket]
-    total, matched = 0.0, False
-    for seg in segments or []:
-        label = f" {(seg.get('region') or '').lower()} "
-        if any(f in label for f in fragments):
-            if seg.get("revenue_usd") is not None:
-                total += float(seg["revenue_usd"])
-                matched = True
-    return total if matched else None
+async def load_threshold_checks(
+    mars_deal_pk: int | None, deal_params: DealParameters | None,
+) -> list[ThresholdCheck]:
+    """Regional sales of both parties (annual reports in MARS) against
+    the filing thresholds in force at announcement.  Empty when MARS has
+    no annual report for a party.  docs/FILING_THRESHOLDS.md."""
+    if not mars_deal_pk or not deal_params:
+        return []
+    try:
+        from db.queries_annual_reports import load_annual_reports
+        reports = await load_annual_reports(mars_deal_pk)
+    except Exception as e:
+        logger.warning(f"Annual report load failed: {e}")
+        return []
+    return check_thresholds(
+        reports.get("acquirer"), reports.get("target"),
+        deal_params.announcement_date,
+    )
+
+
+_threshold_checks = load_threshold_checks
+
+
+def _apply_threshold_checks(
+    checks: list[ThresholdCheck],
+    requirements: dict[str, JurisdictionRequirement],
+    vetoed: frozenset[str] | set[str] = frozenset(),
+) -> frozenset[str]:
+    """Layer 5.  Add the reviews the parties' sales point to, as
+    probabilities, and return the jurisdictions whose threshold the
+    parties cannot reach, so that comparables and base rates do not add
+    them.  Evidence about this deal is read first and stands."""
+    ruled_out = set()
+    for check in checks or []:
+        jur = check.jurisdiction
+        # The UK can call in a deal below its turnover test (share of supply)
+        if check.verdict == "not_met" and jur != "CMA":
+            ruled_out.add(jur)
+        rate = FILING_THRESHOLD_RATES.get((jur, check.verdict))
+        if rate is None or jur in requirements or jur in vetoed:
+            continue
+        requirements[jur] = JurisdictionRequirement(
+            jurisdiction=jur,
+            is_required=False,
+            confidence=rate,
+            source="revenue_threshold",
+            revenue_data={
+                "verdict": check.verdict,
+                "acquirer_usd": check.acquirer_usd._asdict(),
+                "target_usd": check.target_usd._asdict(),
+            },
+            notes=(
+                f"Regional sales vs {jur} filing threshold: {check.verdict} "
+                f"(acquirer ${check.acquirer_usd.mid / 1e6:,.0f}M, "
+                f"target ${check.target_usd.mid / 1e6:,.0f}M)"
+            ),
+            jurisdiction_code=_THRESHOLD_CODES.get(jur),
+            review_family="antitrust",
+        )
+    if checks:
+        logger.info(
+            "Filing thresholds: %s",
+            {c.jurisdiction: c.verdict for c in checks},
+        )
+    return frozenset(ruled_out)
 
 
 def _segments_from_tenk(tenk: Optional[ParsedTenK]) -> list[dict]:
@@ -643,59 +665,6 @@ def _segments_from_tenk(tenk: Optional[ParsedTenK]) -> list[dict]:
          "revenue_pct": s.revenue_pct}
         for s in tenk.geographic_segments
     ]
-
-
-def _apply_revenue_thresholds(
-    geo: Optional[dict],
-    requirements: dict[str, JurisdictionRequirement],
-    vetoed: set[str],
-    geo_source: str,
-) -> set[str]:
-    """Layer 5.  Adds likely approvals where both parties' reported
-    revenue meets a turnover test and returns the keys whose test is
-    clearly missed (both parties report the region, the test fails)."""
-    below: set[str] = set()
-    if not geo:
-        return below
-    acq, tgt = geo.get("acquirer") or [], geo.get("target") or []
-    for key, family, bucket, th_key, rule in _REVENUE_TESTS:
-        a = _bucket_revenue(acq, bucket)
-        t = _bucket_revenue(tgt, bucket)
-        thresholds = JURISDICTION_REVENUE_THRESHOLDS[th_key]
-        if a is None or t is None:
-            # One side does not break the region out.  A target-only
-            # test (UK) can still be decided.
-            if key == "CMA" and t is not None:
-                a = a or 0.0
-            else:
-                continue
-        try:
-            met = bool(rule(a, t, thresholds))
-        except KeyError:
-            continue
-        if not met:
-            below.add(key)
-            continue
-        if key in requirements or key in vetoed:
-            continue
-        requirements[key] = JurisdictionRequirement(
-            jurisdiction=key, is_required=False, confidence=0.7,
-            source="revenue_threshold",
-            revenue_data={
-                "acquirer_revenue_usd": a, "target_revenue_usd": t,
-                "region": bucket, "source": geo_source,
-            },
-            notes=(
-                f"{bucket} revenue meets the {key} turnover test "
-                f"(acquirer ${a / 1e6:,.0f}M, target ${t / 1e6:,.0f}M; "
-                f"{geo_source})"
-            ),
-            jurisdiction_code={"EC": "EU", "CMA": "GB", "SAMR": "CN"}.get(
-                key, bucket
-            ),
-            review_family=family,
-        )
-    return below
 
 
 def _apply_state_puc_revenue(
@@ -774,6 +743,7 @@ def _apply_comparable_precedent(
 
 def _apply_calibrated_activation(
     requirements: dict[str, JurisdictionRequirement],
+    ruled_out: frozenset[str] | set[str] = frozenset(),
 ) -> None:
     """Add probabilistic SAMR/CFIUS applicability from population rates.
 
@@ -787,7 +757,7 @@ def _apply_calibrated_activation(
         "CFIUS": "cfius",
     }
     for jur, cal_key in cal_map.items():
-        if jur in requirements:
+        if jur in requirements or jur in ruled_out:
             continue
         cal_rate = get_rate(cal_key)
         if cal_rate is None:
@@ -820,7 +790,7 @@ def _check_cfius(
     if not tenk_target:
         return
     acquirer_country = (
-        (deal_params.acquirer_country or "") if deal_params else ""
+        (getattr(deal_params, "acquirer_country", None) or "") if deal_params else ""
     ).upper()
     if acquirer_country in ("US", "USA", "UNITED STATES"):
         return
@@ -854,7 +824,7 @@ def build_requirements(
     tenk_target: ParsedTenK | None = None,
     comparable_groups: list[ComparableGroup] | None = None,
     deal_params: DealParameters | None = None,
-    geo_revenue: Optional[dict] = None,
+    threshold_checks: Optional[list] = None,
     comparable_summary: Optional[dict] = None,
 ) -> list[JurisdictionRequirement]:
     """Apply the layers (module docstring) to one deal's facts."""
@@ -915,19 +885,15 @@ def build_requirements(
                 )
                 req.expected_filing_basis = "dma_deadline"
 
-    # 5. Geographic revenue: MARS first, the LLM-parsed 10-K otherwise
-    geo, geo_source = geo_revenue, "MARS"
-    if not geo and (tenk_acquirer or tenk_target):
-        geo = {
-            "acquirer": _segments_from_tenk(tenk_acquirer),
-            "target": _segments_from_tenk(tenk_target),
-        }
-        geo_source = "10-K parse"
-    below = _apply_revenue_thresholds(
-        geo, requirements, vetoed, geo_source,
+    # 5. Revenue by geography: regional sales in MARS against the
+    # filing thresholds; state revenue from the parsed 10-K
+    below = _apply_threshold_checks(threshold_checks, requirements, vetoed)
+    sector = ((getattr(deal_params, "gics_sector", None) or "")
+              if deal_params else "").lower()
+    _apply_state_puc_revenue(
+        {"target": _segments_from_tenk(tenk_target)},
+        requirements, vetoed, sector,
     )
-    sector = ((deal_params.gics_sector or "") if deal_params else "").lower()
-    _apply_state_puc_revenue(geo, requirements, vetoed, sector)
 
     # 6-7. Precedent and population rates: only while no filing has
     # listed the approvals.  Once one has, the list is the list.
@@ -936,7 +902,7 @@ def build_requirements(
             comparable_summary, comparable_groups, requirements, vetoed,
             below,
         )
-        _apply_calibrated_activation(requirements)
+        _apply_calibrated_activation(requirements, below)
         for key in list(requirements):
             if (key in vetoed and requirements[key].source
                     == "calibrated_activation_rate"):
@@ -953,8 +919,8 @@ def build_requirements(
             (c or "").upper()
             for c in (
                 deal.get("acquirer_country"), deal.get("target_country"),
-                deal_params.acquirer_country if deal_params else None,
-                deal_params.target_country if deal_params else None,
+                getattr(deal_params, "acquirer_country", None),
+                getattr(deal_params, "target_country", None),
             ) if c
         }
         us_nexus = (not countries) or bool(
@@ -984,7 +950,7 @@ async def map_jurisdictions(
     mars_deal_pk: int | None = None,
     deal_params: DealParameters | None = None,
     facts: Optional[dict] = None,
-    geo_revenue: Optional[dict] = None,
+    threshold_checks: Optional[list] = None,
     comparable_summary: Optional[dict] = None,
 ) -> list[JurisdictionRequirement]:
     """Determine which approvals are required for this deal.
@@ -999,14 +965,12 @@ async def map_jurisdictions(
         except Exception as e:
             logger.warning(f"Approval facts load failed: {e}")
             facts = None
-    if geo_revenue is None and mars_deal_pk:
-        try:
-            from db.queries_approvals import load_geographic_revenue
-            geo_revenue = await load_geographic_revenue(mars_deal_pk)
-        except Exception as e:
-            logger.warning(f"Geographic revenue load failed: {e}")
+    if threshold_checks is None:
+        threshold_checks = await load_threshold_checks(
+            mars_deal_pk, deal_params,
+        )
 
     return build_requirements(
         facts, merger_agreement, tenk_acquirer, tenk_target,
-        comparable_groups, deal_params, geo_revenue, comparable_summary,
+        comparable_groups, deal_params, threshold_checks, comparable_summary,
     )

@@ -76,4 +76,4 @@ flag, the approval that clears last, and the outside-date check.
 
 `input_snapshot_ref`: `timing_basis` (base, floor, how often the floor binds, chance of
 any extended review), each approval with its source, status and dates,
-`geographic_revenue_source`, and the comparables summary.
+`filing_thresholds` (the verdict behind each review added from regional sales), and the comparables summary.
