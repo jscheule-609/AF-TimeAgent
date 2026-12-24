@@ -1,6 +1,7 @@
 """api.server after 048b: readers use v_latest_timing_prediction; every
 predict path declares its run context (api / mcp / notify); batch_run and
 run_deal declare theirs.  No database."""
+import json
 from datetime import date, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -212,3 +213,66 @@ async def test_batch_run_one_run_id_for_the_batch(monkeypatch, capsys):
     out = capsys.readouterr().out
     assert "2/2 ok, 0 failed, 0 not-stored, 1 no-ticker" in out
     assert f"run_id={run_id}" in out
+
+
+@pytest.mark.asyncio
+async def test_batch_dry_run_stores_nothing_and_compares(monkeypatch, capsys, tmp_path):
+    """--dry-run: persist=False reaches the pipeline, no run context is
+    opened, and each forecast is set beside the latest stored row."""
+    from scripts import batch_run
+
+    calls = []
+
+    async def _est(deal_input, persist=True):
+        calls.append((deal_input.deal_pk, persist))
+        if deal_input.deal_pk == 3:
+            raise RuntimeError("boom")
+        return SimpleNamespace(
+            target="Target", p50_close_date=date(2027, 3, 1),
+            p75_close_date=date(2027, 4, 1), p90_close_date=date(2027, 6, 1),
+            guidance_reconciliation=SimpleNamespace(
+                flag="aligned", guidance_text="Q1 2027",
+                schedule_p50_date=date(2027, 2, 1), binding_approval="CMA",
+                outside_date_flag=""),
+            timing_basis={"base": "guidance", "p_extended_any": 0.2},
+            jurisdictions_modeled=["HSR", "CMA"], risk_flags=[],
+            prediction_id=None,
+        )
+    monkeypatch.setattr(batch_run, "run_timing_estimation", _est)
+    monkeypatch.setattr(batch_run, "close_pool", AsyncMock())
+
+    deals = [{"deal_pk": 1, "tgt": "T", "val": 2.0},
+             {"deal_pk": 2, "tgt": "U", "val": 1.0},
+             {"deal_pk": 3, "tgt": "V", "val": 0.5}]
+    stored = [{"deal_pk": 1, "prediction_date": date(2026, 12, 20),
+               "model_version": "0.2.0", "p50_close_date": date(2027, 1, 30),
+               "p75_close_date": date(2027, 3, 1),
+               "p90_close_date": date(2027, 5, 1),
+               "predicted_critical_path": "HSR",
+               "jurisdictions_modeled": '["HSR", "EC"]'}]
+    conn = MagicMock()
+    conn.fetch = AsyncMock(side_effect=[deals, stored])
+    pool = _pool()
+    pool.acquire.return_value.__aenter__.return_value = conn
+    monkeypatch.setattr(batch_run, "get_pool", AsyncMock(return_value=pool))
+
+    out_file = tmp_path / "dry.json"
+    assert await batch_run.dry_run(out_path=str(out_file)) == 1   # one failed
+
+    assert calls == [(1, False), (2, False), (3, False)]
+    assert not conn.execute.called
+    out = capsys.readouterr().out
+    assert "2 computed, 1 failed, nothing stored" in out
+    assert "+CMA -EC" in out and "FAIL deal_pk=3" in out
+    detail = json.loads(out_file.read_text())
+    first = detail["deals"][0]
+    assert first["d50"] == 30 and first["added"] == ["CMA"]
+    assert first["dropped"] == ["EC"] and first["old_version"] == "0.2.0"
+    assert detail["deals"][1]["stored"] is False
+
+
+def test_orchestrator_persist_false_does_not_log():
+    import inspect
+    from pipeline import orchestrator
+    src = inspect.getsource(orchestrator.run_timing_estimation)
+    assert src.index("if not persist:") < src.index("await log_prediction(")

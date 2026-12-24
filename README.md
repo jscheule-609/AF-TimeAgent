@@ -32,6 +32,7 @@ then predicts the deal if it is Active and was announced within
 | Script | What it does |
 |---|---|
 | `batch_run [--quiet]` | Re-predicts every deal with `deal_status = 'Active'`, one run id. |
+| `batch_run --dry-run [--limit N] [--deal-pk N ...] [--out FILE]` | Runs this checkout's engine on Active deals, stores nothing, and prints each forecast beside the deal's latest stored row: shift in P50 / P75 / P90, approvals added and dropped, timing base, guidance flag. Detail in `batch_dry_run_<date>.json`. |
 | `score_predictions [--apply] [--rescore] [--report] [--unscore-posthoc]` | Writes actual close dates and error columns onto prediction rows; dry run unless `--apply`. |
 | `run_deal --deal-pk N` | One prediction from the command line, printed as a report. |
 | `backtest`, `fit_model`, `calibrate`, `calibration_report` | Manual calibration tools. `backtest` writes to the live table unless `--no-persist` is passed. |

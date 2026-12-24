@@ -80,9 +80,14 @@ async def run_timing_estimation(
     deal_input: DealInput,
     external_signals: list[str] | None = None,
     external_overlap: dict | None = None,
+    persist: bool = True,
 ) -> DealTimingReport:
     """
     Main entry point. Runs the full pipeline.
+
+    ``persist=False`` computes the report and writes nothing: no row in
+    timing_predictions, ``report.prediction_id`` stays None
+    (scripts.batch_run --dry-run).
 
     Stage 0: Validation
     Stage 1: Base timing - company guidance - and what MARS knows about
@@ -311,6 +316,13 @@ async def run_timing_estimation(
         logger.warning(
             f"Guidance reconciliation failed: {e}"
         )
+
+    if not persist:
+        logger.info(
+            f"Dry run, nothing stored — P50: {report.p50_close_date}, "
+            f"P75: {report.p75_close_date}, P90: {report.p90_close_date}"
+        )
+        return report
 
     # Log prediction.  Append-only: a new row per run, with a reference
     # to the inputs it was computed from.  A row that was not written is a
