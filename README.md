@@ -77,14 +77,13 @@ distribution.
 | `regulatory_reviews` | which jurisdictions apply (by `jurisdiction_code` and `review_status`); review history of comparable deals |
 | `deal_conditions` | further required approvals, by condition name |
 | `deal_annual_reports`, `company_annual_reports`, `company_revenue_breakdown` | regional sales of both parties, for the EC, SAMR and CMA filing thresholds (`docs/FILING_THRESHOLDS.md`; AF-AJ migration 070, step skipped while absent) |
-| `deal_milestones` | observed `antitrust_filing`, `antitrust_clearance`, `shareholder_vote` dates on the deal; milestone intervals of comparables |
+| `deals`, `regulatory_reviews`, `shareholder_votes`, `deal_source_filings` | observed US antitrust filing / clearance and vote dates on the deal; milestone intervals of comparables (`KEY_DATES_SQL` in `db/queries_timeline_stats.py`). `deal_milestones` is not read: its dated rows were mined from journal text and are mostly wrong |
 | `deal_outside_date_mechanics`, `deal_protections`, `deal_break_fees` | outside date, efforts standard, ticking fee, fees |
 | `deal_competitive_analysis` | overlap level and risk rating |
-| `deal_litigation` | enforcement climate |
+| `regulatory_review_events` | enforcement climate (`lawsuit_to_block`) |
 | `timing_predictions`, `v_latest_timing_prediction` | its own output |
 
-It does not read `shareholder_votes`, `deal_source_filings`, `filing_reviews`,
-`deals.audit_locked_at` or any `source` column.
+It does not read `filing_reviews`, `deals.audit_locked_at` or any `source` column.
 
 **Writes.** Only `timing_predictions`.
 
@@ -185,8 +184,8 @@ need no database and no network. `sec_api_tools` (AF-SECAPI) must be importable.
 - **TA-01 (P0), fixed 2026-12-11** Jurisdiction applicability was tested as `review_status != 'not_filed'`. Now (`db/review_status.py`): for the deal being predicted `not_applicable` never applies and `not_filed` applies only with evidence that the review is required (`source = 'filing'`, an expected filing date, a review event, or a same-jurisdiction `deal_conditions` row); historical cohorts count neither status. Evidence-free `not_filed` placeholders written before 2026-10-20 are still in MARS (350 of the 401 `not_filed` rows on Active deals on 2026-12-11) and stay ignored. A `not_applicable` row does not yet veto a jurisdiction that another layer adds (for example the HSR default).
 - **TA-02 (P0), fixed 2026-12-11** A failed insert into `timing_predictions` was caught and only logged. Now it raises `PredictionNotStoredError`: `POST /predict/{deal_pk}` answers 500 with `detail.error = "prediction_not_stored"`, and `batch_run` lists the deal as `FAIL NOT-STORED` and exits 1.
 - **TA-03 (P1)** `regulatory_reviews` is read by `jurisdiction_code` alone. `review_family` and `source` are ignored and only `US`, `EU`, `GB`, `CN` and `CFIUS` are mapped, so a non-antitrust row starts an antitrust state machine, rows for other countries are not seen, and comparable deals with several rows per code are duplicated.
-- **TA-04 (P1)** Progress on a deal is read only from `deal_milestones` dates that the journal parser writes. Clearance dates and statuses in `regulatory_reviews` and everything in `shareholder_votes` are never read.
-- **TA-05 (P1)** One observed `antitrust_clearance` milestone replaces the whole regulatory constraint; reviews still pending in other jurisdictions are no longer modelled.
+- **TA-04 (P1), fixed 2026-12-24** Progress on a deal was read only from `deal_milestones` dates that the journal parser wrote, and most of those dates were wrong. It is now read from `regulatory_reviews` and `shareholder_votes`.
+- **TA-05 (P1), fixed 2026-12-24** One observed `antitrust_clearance` replaced the whole regulatory constraint while other reviews were pending. A clearance now counts as observed only when every review that applies to the deal has cleared.
 - **TA-06 (P1)** An unmapped multi-word condition name produces two jurisdiction keys (for example `MEXICO_ANTITRUST` and `MEXICO ANTITRUST`), so one review is simulated twice.
 - **TA-07 (P1)** The guidance reconciliation is not independent: the P50 it compares with guidance already contains guidance at weight 0.40. When the model is slower than guidance, `unexplained_days` is always 0. `guidance_source` is always `"both"`.
 - **TA-08 (P1)** The guidance parser reads an explicit date such as `4/1/2026`, and wording such as "fourth quarter of 2026", as the whole year (midpoint 2 July).

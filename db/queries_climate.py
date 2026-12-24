@@ -2,6 +2,15 @@
 from db.connection import get_pool
 from db.queries_comparables import D2_COHORT_FILTER
 
+# Deals an authority sued to block, one row each.  Not deal_litigation: its
+# "antitrust" rows are mostly ordinary clearances ("DOJ cleared").
+SUITS_SQL = """
+    SELECT DISTINCT r.deal_pk
+    FROM regulatory_review_events e
+    JOIN regulatory_reviews r ON r.review_id = e.review_id
+    WHERE e.event_type = 'lawsuit_to_block'
+"""
+
 
 async def get_enforcement_stats(months: int = 24) -> dict:
     """Get aggregate enforcement statistics for the last N months.
@@ -38,8 +47,8 @@ async def get_enforcement_stats(months: int = 24) -> dict:
                 COUNT(*) FILTER (
                     WHERE rr_gb.review_id IS NOT NULL
                 ) AS cma_total,
-                COUNT(*) FILTER (
-                    WHERE dl.litigation_type = 'antitrust'
+                COUNT(DISTINCT d.deal_pk) FILTER (
+                    WHERE suit.deal_pk IS NOT NULL
                 ) AS litigation_count
             FROM deals d
             LEFT JOIN regulatory_reviews rr_us
@@ -54,8 +63,8 @@ async def get_enforcement_stats(months: int = 24) -> dict:
                 ON d.deal_pk = rr_gb.deal_pk
                 AND rr_gb.jurisdiction_code = 'GB'
                 AND rr_gb.review_status NOT IN ('not_filed', 'not_applicable')
-            LEFT JOIN deal_litigation dl
-                ON d.deal_pk = dl.deal_pk
+            LEFT JOIN ({SUITS_SQL}) suit
+                ON d.deal_pk = suit.deal_pk
             WHERE d.date_announced >= NOW()
                 - ($1 || ' months')::interval
               AND d.deal_outcome IN ('Closed', 'Terminated')
@@ -72,11 +81,11 @@ async def get_sector_enforcement_intensity() -> list[dict]:
     pool = await get_pool()
     async with pool.acquire() as conn:
         rows = await conn.fetch(
-            """
+            f"""
             SELECT
                 d.industry, d.gics_sector,
-                COUNT(*) FILTER (
-                    WHERE dl.litigation_type = 'antitrust'
+                COUNT(DISTINCT d.deal_pk) FILTER (
+                    WHERE suit.deal_pk IS NOT NULL
                 ) AS litigation_count,
                 COUNT(*) FILTER (
                     WHERE d.deal_outcome = 'Terminated'
@@ -84,8 +93,8 @@ async def get_sector_enforcement_intensity() -> list[dict]:
                         ILIKE '%regulat%'
                 ) AS regulatory_breaks
             FROM deals d
-            LEFT JOIN deal_litigation dl
-                ON d.deal_pk = dl.deal_pk
+            LEFT JOIN ({SUITS_SQL}) suit
+                ON d.deal_pk = suit.deal_pk
             WHERE d.date_announced
                 >= NOW() - INTERVAL '36 months'
             GROUP BY d.industry, d.gics_sector

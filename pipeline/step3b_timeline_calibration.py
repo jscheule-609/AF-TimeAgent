@@ -2,7 +2,7 @@
 Step 3b: Per-Deal Empirical Timeline Calibration
 
 Uses the comparable deals already scored in Step 3, pulls their
-actual milestone intervals from deal_milestones, and computes
+actual milestone intervals from the audited dates, and computes
 similarity-weighted percentiles for each timing component.
 
 No hardcoded durations — every interval is derived from the
