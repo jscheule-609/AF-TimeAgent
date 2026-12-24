@@ -65,8 +65,8 @@ AF-ARB_AUTORESEARCH) and `scripts.score_predictions --apply --rescore` on Sunday
    deal with a US party. A `not_applicable` review vetoes the approval in every lower
    layer. Precedent and population rates are skipped once a filing has listed the
    approvals. Each entry carries its status and dates.
-4. **Vote track.** `shareholder_votes` and the proxy / S-4 / tender rows of
-   `deal_milestones`: a held vote, a scheduled meeting, or an estimate from the proxy
+4. **Vote track.** `shareholder_votes`, the proxy and S-4 filings in
+   `deal_source_filings`, and tender dates: a held vote, a scheduled meeting, or an estimate from the proxy
    filing date.
 5. **Base timeline, then review risk.** Each approval gets a filing day (actual, else
    MARS expected filing date, else DMA file-by date, else the comparables' filing lag,
@@ -109,15 +109,14 @@ comparables and population rates from adding it. Reviews recorded in MARS, inclu
 | `deal_conditions` | further required approvals; dates only when nothing else names the approval |
 | `deal_annual_reports`, `company_annual_reports`, `company_revenue_breakdown` | regional sales of both parties, for the EC, SAMR and CMA filing thresholds (`docs/FILING_THRESHOLDS.md`; AF-AJ migration 070, step skipped while absent) |
 | `shareholder_votes` | meeting date, status and result |
-| `deal_milestones` | proxy, S-4, tender and vote dates of the deal; milestone intervals of comparables |
+| `deal_source_filings` | preliminary and definitive proxy and S-4 / F-4 filing dates, for the vote estimate; milestone intervals of comparables (`KEY_DATES_SQL` in `db/queries_timeline_stats.py`) |
+| `deal_milestones` | tender dates only. Its proxy, vote and antitrust dates were mined from journal text and are mostly wrong, so they are not read |
 | `deal_outside_date_mechanics`, `deal_protections`, `deal_break_fees` | outside date, efforts standard, ticking fee, fees |
 | `deal_competitive_analysis` | overlap level and risk rating |
-| `deal_litigation` | enforcement climate |
+| `regulatory_review_events` | enforcement climate (`lawsuit_to_block`) |
 | `timing_predictions`, `v_latest_timing_prediction` | its own output |
 
-It does not read `deal_source_filings` or `deals.audit_locked_at`. The journal's
-`antitrust_filing` / `antitrust_clearance` milestones are no longer read for the deal
-being predicted (they carry dates from before the deal was announced).
+It does not read `deals.audit_locked_at`.
 
 **Writes.** Only `timing_predictions`.
 
@@ -210,7 +209,7 @@ pip install -e ".[dev]"
 python -m pytest -m "not integration and not requires_network"
 ```
 
-Result on 2026-12-24 (engine 0.3.0): 299 passed, 2 skipped, 1 deselected. The tests need
+Result on 2026-12-24 (engine 0.3.0): 307 passed, 2 skipped, 1 deselected. The tests need
 no database and no network. `tests/test_engine_v3.py` runs the engine on three Active
 deals as MARS held them that day (`tests/fixtures/engine_v3_deals.py`).
 

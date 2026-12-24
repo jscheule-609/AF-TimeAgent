@@ -13,7 +13,8 @@ Tables read:
 * ``filing_reviews``      the regulatory section of the latest reviewed
   merger filing (approvals named, DMA file-by wording)
 * ``shareholder_votes``   meeting dates and results
-* ``deal_milestones``     proxy / S-4 / tender / vote dates
+* ``deal_source_filings`` proxy and registration filing dates
+* ``deal_milestones``     tender dates only
 * ``deals``               agreement date, structure, DMA closing clause
 
 TimeAgent only reads these tables.
@@ -44,15 +45,13 @@ _VOTES_SQL = """
     ORDER BY vote_id
 """
 
-# Milestone types the schedule reads (proxy track and tender track, plus
-# the journal's antitrust dates as a fallback for HSR).
+# Tender dates are the only deal_milestones rows still read: the
+# table's proxy, vote and antitrust dates were mined from journal text
+# and are mostly wrong.  Proxy and registration dates come from the SEC
+# filings on the deal (deal_source_filings), votes from shareholder_votes,
+# antitrust dates from regulatory_reviews.
 MILESTONE_TYPES = (
-    "proxy_filed", "proxy_filing", "sec_filing_proxy",
-    "s4_filing", "sec_filing_prelim_s4", "s4_effective",
-    "sec_filing_definitive", "proxy_mailed",
-    "shareholder_vote", "sh_vote",
     "tender_launched", "tender_expired", "tender_offer_expiration",
-    "antitrust_filing", "antitrust_clearance",
 )
 
 _MILESTONES_SQL = """
@@ -62,6 +61,42 @@ _MILESTONES_SQL = """
       AND milestone_type = ANY($2::text[])
     ORDER BY milestone_id
 """
+
+# SEC filing of the deal -> the milestone the vote track knows it as
+FILING_MILESTONES = {
+    "proxy_preliminary": "proxy_filed",
+    "registration_s4": "s4_filing",
+    "registration_f4": "s4_filing",
+    "proxy_definitive": "sec_filing_definitive",
+    "prospectus_424b3": "sec_filing_definitive",
+}
+
+_SOURCE_FILINGS_SQL = """
+    SELECT f.document_type, f.filing_date
+    FROM deal_source_filings f
+    JOIN deals d ON d.deal_pk = f.deal_pk
+    WHERE f.deal_pk = $1
+      AND f.document_type = ANY($2::text[])
+      AND f.accession_no <> ''
+      AND f.filing_date >= d.date_announced
+    ORDER BY f.filing_date
+"""
+
+
+def filings_as_milestones(rows: list[dict]) -> list[dict]:
+    """Proxy / registration filings in the shape of milestone rows."""
+    return [
+        {
+            "milestone_type": FILING_MILESTONES[r["document_type"]],
+            "milestone_status": "completed",
+            "expected_date": None,
+            "actual_date": r["filing_date"],
+        }
+        for r in rows
+        if r.get("document_type") in FILING_MILESTONES
+        and r.get("filing_date")
+    ]
+
 
 # Newest reviewed merger filing first; the regulatory section lists the
 # approvals the filing names and any file-by wording.
@@ -130,6 +165,10 @@ async def load_approval_facts(deal_pk: int) -> dict:
             conn, _MILESTONES_SQL, deal_pk, list(MILESTONE_TYPES),
             what="deal_milestones",
         )
+        milestones += filings_as_milestones(await _fetch(
+            conn, _SOURCE_FILINGS_SQL, deal_pk, list(FILING_MILESTONES),
+            what="deal_source_filings",
+        ))
         filing_rows = await _fetch(
             conn, _FILING_REVIEWS_SQL, deal_pk, what="filing_reviews",
         )

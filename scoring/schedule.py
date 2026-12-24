@@ -15,7 +15,7 @@ A review that is still open today cannot have cleared in the past: its
 draws are conditioned on clearing after today, which shifts weight to
 the extended paths the longer a review has run.
 
-The same module turns the deal's vote rows and proxy milestones into a
+The same module turns the deal's vote rows and proxy filings into a
 vote date.
 """
 from __future__ import annotations
@@ -285,12 +285,6 @@ def vote_schedule(
             scheduled.append(v["meeting_date"])
         else:
             pending_undated = True
-    passed += milestone_dates(_VOTE_TYPES, actual=True)
-    if not (facts.get("votes") or []):
-        scheduled += [
-            d for d in milestone_dates(_VOTE_TYPES, actual=False)
-            if as_of is None or d >= as_of
-        ]
 
     if scheduled:
         return result(max(scheduled), "scheduled", "meeting date")

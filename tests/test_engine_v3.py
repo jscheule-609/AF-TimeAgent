@@ -588,3 +588,24 @@ def test_no_guidance_is_reported_as_such():
     assert report.guidance_reconciliation.flag == "no_guidance"
     assert report.timing_basis["base"] == "schedule"
     assert report.p50_close_date > AS_OF
+
+
+def test_proxy_dates_come_from_sec_filings():
+    from db.queries_approvals import filings_as_milestones
+    ann = date(2026, 11, 2)
+    rows = filings_as_milestones([
+        {"document_type": "proxy_preliminary", "filing_date": date(2026, 11, 23)},
+        {"document_type": "8k_announcement", "filing_date": date(2026, 11, 2)},
+    ])
+    assert [r["milestone_type"] for r in rows] == ["proxy_filed"]
+    est = vote_schedule({"milestones": rows}, ann, as_of=date(2026, 12, 1))
+    assert est["status"] == "estimated"
+    assert est["date"] == date(2026, 11, 23) + timedelta(days=75)
+    rows += filings_as_milestones([
+        {"document_type": "proxy_definitive", "filing_date": date(2026, 12, 8)}])
+    est = vote_schedule({"milestones": rows}, ann, as_of=date(2026, 12, 10))
+    assert est["date"] == date(2026, 12, 8) + timedelta(days=35)
+    # a journal vote milestone is no longer a vote
+    assert vote_schedule({"milestones": [{
+        "milestone_type": "shareholder_vote",
+        "actual_date": date(2026, 12, 1)}]}, ann)["status"] == "unknown"
