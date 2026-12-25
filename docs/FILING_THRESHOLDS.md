@@ -18,36 +18,43 @@ A 10-K rarely names the EU or China exactly, so each figure is a range: 40 to 10
 | Verdict | Meaning | Effect |
 |---|---|---|
 | `met` | even the lowest figure reaches the threshold | optional requirement at the tested rate |
-| `likely` | the best guess reaches it | same |
-| `unlikely` | only the highest figure reaches it | SAMR 0.23; nothing for the EC |
+| `likely` | the best guess reaches it | same, at its own rate |
+| `unlikely` | only the highest figure reaches it | EC and SAMR 0.15; nothing for the CMA |
 | `not_met` | even the highest figure falls short | comparables and base rates cannot add the EC or SAMR |
 | `unknown` | a party has no regional table | nothing |
 
 Reviews in MARS, deal conditions and the merger agreement are read first and always stand.
 
-## Test on past deals (2026-12-22)
+## Test on past deals (2026-12-23)
 
-154 deals announced 2010 to 2025 (half with a US second request), scored with this code
-against reviews confirmed by a stated date, a filing or the journal:
+All 614 completed or terminated deals announced since 2018 with annual report revenue for
+both parties, scored with this code against reviews in MARS that have a clearance date.
+Reviews without a date, or inferred from closing, are left out:
 
 | Verdict | EC reviewed | SAMR reviewed | CMA reviewed |
 |---|---|---|---|
-| `met` | 12 of 16 | 1 of 1 | 1 of 4 |
-| `likely` | 12 of 14 | 13 of 18 | 2 of 21 |
-| `unlikely` | 0 of 3 | 3 of 13 | 6 of 21 |
-| `not_met` | 1 of 61 | 0 of 54 | 2 of 42 |
-| `unknown` | 5 of 61 | 3 of 69 | 1 of 69 |
+| `met` | 27 of 39 | 11 of 13 | 2 of 15 |
+| `likely` | 14 of 28 | 20 of 40 | 7 of 36 |
+| `unlikely` | 3 of 20 | 7 of 47 | 11 of 79 |
+| `not_met` | 6 of 248 | 2 of 228 | 2 of 201 |
+| `unknown` | 20 of 181 | 4 of 270 | 6 of 263 |
 
-The previous check, given the same figures, flagged 6 of the 30 EC and 2 of the 20 SAMR
+537 of these deals were not in the first test (154 deals of 2010 to 2025, half with a US
+second request), which set the ranges. On those the EC was right in 20 of 30 `met`, 8 of 21
+`likely` and 6 of 229 `not_met`; SAMR in 11 of 12, 16 of 31 and 2 of 207.
+
+On the first test's deals the previous check flagged 6 of the 30 EC and 2 of the 20 SAMR
 reviews. It compared US dollars with euro thresholds, used the pre-2024 SAMR thresholds for
 every deal, ignored Asia rows, and tested the acquirer's UK sales as well as the target's.
 
 ## Limits
 
-- The rates come from the same deals the shares were tested on. The sample is larger and
-  more contested than the average deal.
+- A review MARS does not have counts as no review, so the true rates are probably higher.
+  Deals inside one group (a parent buying out its subsidiary) also score `met` and need none.
+- A fund's own annual report does not show its portfolio companies' sales. Most EC reviews
+  under `unknown` are bids by such funds.
 - The CMA column shows revenue is a weak guide: UK filing is voluntary and often rests on
-  share of supply. It adds a small probability (0.12) and never rules a review out.
+  share of supply. It adds a small probability (0.18) and never rules a review out.
 - A member state can refer a deal below the EC thresholds (Article 22), and SAMR can call
   one in, so `not_met` is strong evidence, not proof.
 - The EC's second route also needs figures for three member states and its two-thirds rule

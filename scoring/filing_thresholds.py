@@ -105,7 +105,15 @@ def regional_sales(report: AnnualReport, announced: date) -> Optional[RegionalSa
     residual = 0.0 if (by["FOREIGN"] and home) else max(total - sum(by.values()), 0.0)
     if residual < 0.01 * total:
         residual = 0.0
-    abroad = 0.0 if placed else by["FOREIGN"]
+    abroad = by["FOREIGN"]
+    if placed and abroad:
+        # "Non-US" is either all sales abroad (the named regions are inside it)
+        # or only the rest of them (Cummins: US, China, India, non-US).
+        wide = sum(by[c] for c in ("EUROPE", "EMEA", "GB_IE", "APAC", "GREATER_CN",
+                                   "OTHER_AMERICAS"))
+        countries = sum(by[c] for c in ("EU_COUNTRY", "GB", "CN", "OTHER_COUNTRY"))
+        rest = total - home - max(wide, countries) - max(by["OTHER"], 0.0)
+        abroad = min(abroad, max(rest, 0.0))
     unplaced = min(max(by["OTHER"], 0.0) + abroad + residual, total)
 
     if by["CN"]:
