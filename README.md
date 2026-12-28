@@ -209,7 +209,7 @@ pip install -e ".[dev]"
 python -m pytest -m "not integration and not requires_network"
 ```
 
-Result on 2026-12-24 (engine 0.3.0): 307 passed, 2 skipped, 1 deselected. The tests need
+Result on 2026-12-28 (engine 0.3.0): 308 passed, 2 skipped, 1 deselected. The tests need
 no database and no network. `tests/test_engine_v3.py` runs the engine on three Active
 deals as MARS held them that day (`tests/fixtures/engine_v3_deals.py`).
 
