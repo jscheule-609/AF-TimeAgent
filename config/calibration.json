@@ -112,15 +112,66 @@
   },
   "guidance": {
     "residual_quantiles": {
-      "p10": -121.0,
-      "p25": -45.0,
-      "p50": 0.0,
-      "p75": 22.8,
-      "p90": 101.0
+      "p10": -54.6,
+      "p25": -26.0,
+      "p50": -3.0,
+      "p75": 17.0,
+      "p90": 46.0
     },
-    "n": 2170,
-    "mean": -8.1,
-    "mae": 54.6
+    "n": 965,
+    "mean": -3.1,
+    "mae": 33.5,
+    "residual_by_width": {
+      "date": {
+        "residual_quantiles": {
+          "p10": -21.9,
+          "p25": -8.8,
+          "p50": -1.0,
+          "p75": 7.8,
+          "p90": 21.9
+        },
+        "n": 282,
+        "mean": 0.7,
+        "mae": 17.7
+      },
+      "month": {
+        "residual_quantiles": {
+          "p10": -29.6,
+          "p25": -13.0,
+          "p50": -1.0,
+          "p75": 9.0,
+          "p90": 22.2
+        },
+        "n": 179,
+        "mean": -0.4,
+        "mae": 20.8
+      },
+      "quarter": {
+        "residual_quantiles": {
+          "p10": -45.0,
+          "p25": -26.0,
+          "p50": -2.0,
+          "p75": 19.0,
+          "p90": 45.0
+        },
+        "n": 646,
+        "mean": -1.3,
+        "mae": 31.5
+      },
+      "half_or_longer": {
+        "residual_quantiles": {
+          "p10": -109.6,
+          "p25": -60.0,
+          "p50": -12.0,
+          "p75": 27.8,
+          "p90": 65.2
+        },
+        "n": 140,
+        "mean": -14.7,
+        "mae": 58.7
+      }
+    },
+    "fit_note": "Fitted 2026-12-22 on a one-in-three sample of closed deals (deal_pk % 3 = 0; 1,746 deals read through the MARS read-only connector) with the engine's guidance rule. MARS holds each deal's latest guidance, so these are residuals of final guidance and understate early-guidance slippage. Re-run scripts/fit_model.py on the full corpus."
   },
   "aft_model": {
     "coefficients": {
@@ -154,8 +205,7 @@
     "fit_date": "2026-07-13"
   },
   "track_weights": {
-    "mechanism": 0.35,
-    "corpus": 0.25,
-    "guidance": 0.4
+    "mechanism": 0.6,
+    "corpus": 0.4
   }
 }

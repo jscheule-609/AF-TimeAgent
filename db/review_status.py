@@ -44,13 +44,23 @@ NOT_APPLICABLE = "not_applicable"
 # One row per review of a deal, with the evidence review_applies() reads.
 LIVE_REVIEWS_SQL = """
     SELECT
+        rr.review_id,
         rr.jurisdiction_code,
         rr.review_family,
+        rr.regulator_name,
+        rr.agency,
         rr.review_status,
         rr.source,
+        rr.is_mandatory,
         rr.filing_date,
         rr.clearance_date,
         rr.expected_filing_date,
+        rr.phase_1_deadline,
+        rr.phase_1_outcome,
+        rr.phase_2_start_date,
+        rr.phase_2_deadline,
+        rr.phase_3_start_date,
+        rr.phase_3_deadline,
         EXISTS (
             SELECT 1 FROM regulatory_review_events e
             WHERE e.review_id = rr.review_id

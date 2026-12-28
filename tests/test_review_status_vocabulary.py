@@ -222,20 +222,9 @@ def test_climate_and_calibration_cohorts_exclude_both_statuses():
 # -- downstream: map -> state machines -> sampler ---------------------------
 
 async def _requirements(monkeypatch, rows):
-    async def _flags(deal_pk):
-        return {
-            read_autoresearch._JURISDICTION_CODE_MAP[r["jurisdiction_code"]]: True
-            for r in rows if review_applies(r)
-        }
-
-    async def _no_conditions(deal_pk, requirements):
-        return None
-
-    monkeypatch.setattr(read_autoresearch, "load_regulatory_flags_from_mars", _flags)
-    monkeypatch.setattr(step5_regulatory_map, "_check_deal_conditions", _no_conditions)
     monkeypatch.setattr("config.calibration.get_rate", lambda key: None)
     return await step5_regulatory_map.map_jurisdictions(
-        None, None, None, [], mars_deal_pk=1,
+        None, None, None, [], facts={"reviews": rows},
     )
 
 
@@ -255,7 +244,7 @@ async def test_unfiled_required_review_is_mapped_as_required(monkeypatch):
     assert set(reqs) == {"HSR", "EC", "SAMR"}
     for name in ("EC", "SAMR"):
         assert reqs[name].is_required and reqs[name].applicability == 1.0
-        assert reqs[name].source == "mars_autoresearch"
+        assert reqs[name].source == "regulatory_reviews"
 
 
 @pytest.mark.asyncio

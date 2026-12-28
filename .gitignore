@@ -15,3 +15,4 @@ env/
 htmlcov/
 *.log
 .mypy_cache/
+batch_dry_run_*.json

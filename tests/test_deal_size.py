@@ -5,6 +5,8 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+from models.regulatory import JurisdictionRequirement
+
 from config.calibration import load_calibration
 from models.antitrust import OverlapAssessment
 from models.climate import RegulatoryClimate
@@ -72,8 +74,8 @@ async def _second_request_prob(monkeypatch, weight, value):
             return super().define_transitions(overlap, climate, comparable_stats)
 
     monkeypatch.setitem(step55.MACHINE_MAP, "HSR", _Machine)
-    req = SimpleNamespace(
-        jurisdiction="HSR", is_required=True, confidence=1.0, applicability=1.0, source="test",
+    req = JurisdictionRequirement(
+        jurisdiction="HSR", is_required=True, confidence=1.0, source="test",
     )
     deal = SimpleNamespace(
         announcement_date=date(2024, 1, 2), acquirer_ticker="A", target_ticker="T",

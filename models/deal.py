@@ -92,6 +92,10 @@ class DealParameters(BaseModel):
     # timing_predictions.input_snapshot_ref so a row can be tied to the
     # deal state it was computed from.
     mars_deal_updated_at: Optional[datetime] = None
+    # party_entities ids of the two sides in MARS; the acquirer's prior
+    # deals are matched on these (and on CIK), not on its name.
+    acquirer_party_id: Optional[int] = None
+    target_party_id: Optional[int] = None
 
 
 class ValidationResult(BaseModel):

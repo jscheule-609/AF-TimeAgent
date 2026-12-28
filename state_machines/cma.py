@@ -24,6 +24,9 @@ class CMAStateMachine(BaseRegulatoryStateMachine):
     def jurisdiction(self) -> JurisdictionName:
         return JurisdictionName.CMA
 
+    def pre_filing_states(self) -> set[str]:
+        return {"not_filed", "pre_notification"}
+
     def terminal_states(self) -> set[str]:
         return {"phase_1_cleared", "phase_2_cleared", "cleared_with_remedies", "prohibited", "abandoned"}
 

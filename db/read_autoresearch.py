@@ -95,7 +95,11 @@ async def load_deal_params_from_mars(
                 COALESCE(pe_tgt.short_name, pe_tgt.legal_name) AS target_name,
                 pe_acq.party_type AS acquirer_party_type,
                 pe_acq.domicile_country AS acquirer_country,
-                pe_tgt.domicile_country AS target_country
+                pe_tgt.domicile_country AS target_country,
+                pe_acq.party_id AS acquirer_party_id,
+                pe_tgt.party_id AS target_party_id,
+                pe_acq.cik AS acquirer_cik,
+                pe_tgt.cik AS target_cik
             FROM deals d
             -- OQ-N20: v1 parties pa/pt removed; names/tickers now from the v2
             -- deal_parties + party_entities joins already present below.
@@ -120,10 +124,12 @@ async def load_deal_params_from_mars(
     return DealParameters(
         acquirer_ticker=row["acquirer_ticker"] or "",
         acquirer_name=row["acquirer_name"] or "",
-        acquirer_cik="",
+        acquirer_cik=str(row.get("acquirer_cik") or ""),
         target_ticker=row["target_ticker"] or "",
         target_name=row["target_name"] or "",
-        target_cik="",
+        target_cik=str(row.get("target_cik") or ""),
+        acquirer_party_id=row.get("acquirer_party_id"),
+        target_party_id=row.get("target_party_id"),
         acquirer_country=row["acquirer_country"],
         target_country=row["target_country"],
         deal_value_usd=float(row["deal_value_usd"] or 0),

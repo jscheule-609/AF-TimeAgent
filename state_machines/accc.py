@@ -11,6 +11,9 @@ class ACCCStateMachine(BaseRegulatoryStateMachine):
     def jurisdiction(self) -> JurisdictionName:
         return JurisdictionName.ACCC
 
+    def pre_filing_states(self) -> set[str]:
+        return {"not_filed"}
+
     def terminal_states(self) -> set[str]:
         return {"cleared", "cleared_with_conditions", "opposed"}
 

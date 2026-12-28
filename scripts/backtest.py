@@ -73,7 +73,8 @@ async def fetch_backtest_universe(
                 d.industry,
                 d.gics_sector,
                 d.closing_guidance_arbjournal,
-                d.closing_guidance_companies
+                d.closing_guidance_companies,
+                d.date_expected_close
             FROM deals d
             -- OQ-N20: v1 parties -> v2 deal_parties + party_entities
             JOIN deal_parties dp_a ON d.deal_pk = dp_a.deal_pk
@@ -113,17 +114,12 @@ def load_universe_pks(path: str) -> list[int]:
 def _guidance_anchor_for_row(row: dict) -> date | None:
     """Guidance midpoint for a universe row (baseline comparator).
 
-    Same parse + later-wins rule as step2b.load_guidance_anchor.
+    Same rule as the engine (step2b.guidance_window_from_row): company
+    guidance, else ArbJournal, else date_expected_close.
     """
-    from pipeline.step2b_guidance_anchor import parse_guidance
-    ann = row["date_announced"]
-    anchors = []
-    for col in ("closing_guidance_arbjournal",
-                "closing_guidance_companies"):
-        lo, hi = parse_guidance(row.get(col), ann)
-        if lo and hi:
-            anchors.append(lo + (hi - lo) / 2)
-    return max(anchors) if anchors else None
+    from pipeline.step2b_guidance_anchor import guidance_window_from_row
+    window = guidance_window_from_row(row, row["date_announced"])
+    return window.midpoint if window else None
 
 
 async def run_backtest(

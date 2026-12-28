@@ -18,18 +18,22 @@ _REGULATORY_JOINS = """
 LEFT JOIN regulatory_reviews rr_us
     ON d.deal_pk = rr_us.deal_pk
     AND rr_us.jurisdiction_code = 'US'
+    AND rr_us.review_family = 'antitrust'
     AND rr_us.review_status NOT IN ('not_filed', 'not_applicable')
 LEFT JOIN regulatory_reviews rr_eu
     ON d.deal_pk = rr_eu.deal_pk
     AND rr_eu.jurisdiction_code = 'EU'
+    AND rr_eu.review_family = 'antitrust'
     AND rr_eu.review_status NOT IN ('not_filed', 'not_applicable')
 LEFT JOIN regulatory_reviews rr_cn
     ON d.deal_pk = rr_cn.deal_pk
     AND rr_cn.jurisdiction_code = 'CN'
+    AND rr_cn.review_family = 'antitrust'
     AND rr_cn.review_status NOT IN ('not_filed', 'not_applicable')
 LEFT JOIN regulatory_reviews rr_gb
     ON d.deal_pk = rr_gb.deal_pk
     AND rr_gb.jurisdiction_code = 'GB'
+    AND rr_gb.review_family = 'antitrust'
     AND rr_gb.review_status NOT IN ('not_filed', 'not_applicable')
 LEFT JOIN regulatory_reviews rr_cfius
     ON d.deal_pk = rr_cfius.deal_pk
@@ -155,8 +159,41 @@ async def find_deal_by_tickers(acquirer_ticker: str, target_ticker: str) -> Opti
         return dict(row) if row else None
 
 
-async def get_acquirer_prior_deals(acquirer_name: str, limit: int = 15) -> list[dict]:
-    """Get acquirer's prior completed deals with full regulatory enrichment."""
+def _dedupe(rows) -> list[dict]:
+    """One row per deal: a deal with two reviews in one jurisdiction
+    (FTC and DOJ, a re-filing) joins twice."""
+    seen: set = set()
+    out = []
+    for r in rows:
+        row = dict(r)
+        pk = row.get("deal_pk")
+        if pk in seen:
+            continue
+        seen.add(pk)
+        out.append(row)
+    return out
+
+
+async def get_acquirer_prior_deals(
+    acquirer_name: str, limit: int = 15,
+    party_id: Optional[int] = None, cik: Optional[str] = None,
+) -> list[dict]:
+    """The acquirer's prior completed deals with regulatory enrichment.
+
+    Matched on the acquirer's ``party_entities`` id or CIK when MARS has
+    them, so "Apollo" does not pull every company with Apollo in its
+    name; on the name only when neither is known.
+    """
+    cik = (str(cik).lstrip("0") if cik else "") or None
+    if party_id or cik:
+        where = """(dp_acq.party_id = $1
+               OR ($2::text IS NOT NULL
+                   AND ltrim(pe_acq.cik::text, '0') = $2::text))"""
+        args = (party_id, cik, limit)
+    else:
+        where = """COALESCE(pe_acq.short_name, pe_acq.legal_name)
+                ILIKE '%' || $1 || '%' AND $2::text IS NULL"""
+        args = (acquirer_name, None, limit)
     pool = await get_pool()
     async with pool.acquire() as conn:
         rows = await conn.fetch(
@@ -165,14 +202,38 @@ async def get_acquirer_prior_deals(acquirer_name: str, limit: int = 15) -> list[
             FROM deals d
             {_REGULATORY_JOINS}
             {_PARTY_ENTITY_JOINS}
-            WHERE COALESCE(pe_acq.short_name, pe_acq.legal_name) ILIKE '%' || $1 || '%'
+            WHERE {where}
               AND d.deal_outcome IN ('Closed', 'Terminated')
               AND COALESCE(d.is_ma_deal, TRUE)
               {D2_COHORT_FILTER}
             ORDER BY d.date_announced DESC
-            LIMIT $2
+            LIMIT $3
             """,
-            acquirer_name, limit,
+            *args,
+        )
+        return _dedupe(rows)
+
+
+async def get_comparable_reviews(deal_pks: list[int]) -> list[dict]:
+    """Every review that ran on the given deals, all families and
+    jurisdictions, with the deal's announcement date."""
+    if not deal_pks:
+        return []
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        rows = await conn.fetch(
+            """
+            SELECT rr.deal_pk, rr.review_family, rr.jurisdiction_code,
+                   rr.regulator_name, rr.agency, rr.review_status,
+                   rr.filing_date, rr.clearance_date,
+                   rr.phase_2_start_date, rr.remedy_required,
+                   d.date_announced
+            FROM regulatory_reviews rr
+            JOIN deals d ON d.deal_pk = rr.deal_pk
+            WHERE rr.deal_pk = ANY($1::bigint[])
+              AND rr.review_status NOT IN ('not_filed', 'not_applicable')
+            """,
+            list(deal_pks),
         )
         return [dict(r) for r in rows]
 
@@ -203,7 +264,7 @@ async def get_target_prior_deals(
             """,
             target_name, limit,
         )
-        return [dict(r) for r in rows]
+        return _dedupe(rows)
 
 
 async def get_sector_comparable_deals(
@@ -228,7 +289,7 @@ async def get_sector_comparable_deals(
             """,
             industry, str(lookback_years), limit,
         )
-        return [dict(r) for r in rows]
+        return _dedupe(rows)
 
 
 async def get_size_matched_deals(
@@ -255,7 +316,7 @@ async def get_size_matched_deals(
             """,
             low, high, str(lookback_years), limit,
         )
-        return [dict(r) for r in rows]
+        return _dedupe(rows)
 
 
 async def get_regulatory_milestones(deal_pk: int) -> list[dict]:

@@ -6,6 +6,15 @@ from state_machines.base import BaseRegulatoryStateMachine
 
 
 class GenericStateMachine(BaseRegulatoryStateMachine):
+    """A filing, a review, and a tail of extended reviews.
+
+    *profile* (``config.review_profiles.get_review_profile``) gives the
+    filing lag and the review length of the kind of approval being
+    modelled; without one the machine uses a 45 / 60 / 90 day review.
+    """
+
+    def __init__(self, profile: dict | None = None):
+        self.profile = profile
 
     def jurisdiction(self) -> JurisdictionName:
         return JurisdictionName.GENERIC
@@ -43,12 +52,22 @@ class GenericStateMachine(BaseRegulatoryStateMachine):
     def compute_duration_distributions(
         self, comparable_stats: dict, climate: RegulatoryClimate,
     ) -> dict[str, dict]:
+        lag = {"p50": 5, "p75": 10, "p90": 14}
+        review = {"p50": 45, "p75": 60, "p90": 90}
+        if self.profile:
+            lag = {k: int(v) for k, v in self.profile["lag"].items()}
+            review = {k: int(v) for k, v in self.profile["review"].items()}
+        extended = {
+            "p50": max(60, review["p50"]),
+            "p75": max(90, review["p75"]),
+            "p90": max(120, review["p90"]),
+        }
         return {
             "not_filed": {"p50": 0, "p75": 0, "p90": 0},
-            "filed": {"p50": 5, "p75": 10, "p90": 14},
-            "review": {"p50": 45, "p75": 60, "p90": 90},
+            "filed": lag,
+            "review": review,
             "cleared": {"p50": 0, "p75": 0, "p90": 0},
-            "extended_review": {"p50": 60, "p75": 90, "p90": 120},
+            "extended_review": extended,
             "cleared_with_conditions": {"p50": 5, "p75": 10, "p90": 14},
             "blocked": {"p50": 0, "p75": 0, "p90": 0},
         }

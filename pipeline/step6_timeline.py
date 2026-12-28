@@ -23,6 +23,7 @@ from models.state_machine import FullSimulationResult
 from models.timeline import (
     MilestoneRow, ScenarioPath, RiskFlag, DealTimingReport,
 )
+from pipeline.step2b_guidance_anchor import residuals_for_window
 from scoring.aft import predict_quantiles
 from scoring.distribution import build_close_distribution
 
@@ -66,20 +67,24 @@ async def assemble_timeline(
     dma_close_gap: int = 3,
     as_of: date | None = None,
     observed_milestones: dict | None = None,
+    guidance_window=None,
+    vote: dict | None = None,
+    approval_lags: dict | None = None,
+    outside_date: date | None = None,
 ) -> DealTimingReport:
     """Assemble the final timeline report.
 
-    Close dates come from the Monte Carlo mixture over the
-    mechanism (regulatory ∧ vote), corpus (AFT / empirical
-    total), and guidance (anchor + residuals) tracks.
+    The close distribution is guidance (midpoint + historical error)
+    held to the approvals schedule: see ``scoring.distribution``.
 
-    *as_of* is the prediction date: samples are conditioned on
-    the deal still being open, and no percentile may fall before
-    it.  ``None`` = day-0 prediction (backtests).
-    *observed_milestones* maps milestone_type → realized date for
-    THIS deal (antitrust_filing / antitrust_clearance /
-    shareholder_vote); realized components collapse to their
-    actual values.
+    *guidance_window* is a ``GuidanceWindow`` (step 2b); *guidance_anchor*
+    alone still works and is read as its midpoint.
+    *as_of* is the prediction date: draws are conditioned on the deal
+    still being open, and no percentile may fall before it.  ``None`` =
+    day-0 prediction (backtests).
+    *vote* is ``scoring.schedule.vote_schedule`` output.
+    *observed_milestones* (legacy) maps milestone_type → realized date;
+    only its shareholder_vote entry is still read, when *vote* is empty.
     """
     announcement = deal_params.announcement_date
     ts = timeline_stats or {}
@@ -87,10 +92,10 @@ async def assemble_timeline(
         deal_params.deal_structure == DealStructure.TENDER
     )
 
-    # ── Compute close dates (Monte Carlo mixture) ────────
-
     cal = load_calibration()
 
+    if guidance_window is not None and guidance_anchor is None:
+        guidance_anchor = guidance_window.midpoint
     guidance_days = None
     if guidance_anchor and guidance_anchor > announcement:
         guidance_days = float(
@@ -115,19 +120,33 @@ async def assemble_timeline(
     except Exception as e:
         logger.warning(f"AFT quantiles failed: {e}")
 
+    if outside_date is None and merger_agreement:
+        outside_date = merger_agreement.outside_date
+    outside_days = (
+        float((outside_date - announcement).days) if outside_date else None
+    )
+
     dist = build_close_distribution(
         simulation=simulation,
         timeline_stats=ts or None,
         aft_quantiles=aft_quantiles,
         guidance_days=guidance_days,
-        guidance_residuals=(
-            (cal.get("guidance") or {}).get("residual_quantiles")
+        guidance_residuals=residuals_for_window(
+            guidance_window, cal.get("guidance"),
         ),
         is_tender=is_tender,
         dma_close_gap=dma_close_gap,
         weights=cal.get("track_weights"),
         elapsed_days=elapsed_days,
         observed=observed_offsets,
+        announcement_date=announcement,
+        vote=vote,
+        approval_lags=approval_lags,
+        outside_days=outside_days,
+        guidance_earliest_days=(
+            float((guidance_window.earliest - announcement).days)
+            if guidance_window is not None else None
+        ),
         seed=(deal_params.mars_deal_pk or 42),
     )
 
@@ -138,12 +157,13 @@ async def assemble_timeline(
         logger.info(
             f"Close distribution: p50={p50_days:.0f}d "
             f"p75={p75_days:.0f}d p90={p90_days:.0f}d "
-            f"tracks={dist['tracks_used']} "
-            f"track_p50s={dist['track_p50s']} "
-            f"conditioned={dist['conditioned']}"
+            f"base={dist['base']} floor_binds="
+            f"{dist['floor_binding_share']:.0%} "
+            f"p_extended={dist['p_extended_any']:.0%} "
+            f"track_p50s={dist['track_p50s']}"
         )
     else:
-        # Fallback: state-machine only (old behavior)
+        # Fallback: state-machine only
         p50_days = simulation.critical_path_duration_p50 or 0
         p75_days = simulation.critical_path_duration_p75 or 0
         p90_days = simulation.critical_path_duration_p90 or 0
@@ -180,16 +200,16 @@ async def assemble_timeline(
 
     milestones = _build_milestones(
         simulation, merger_agreement, announcement, ts,
-        dma_close_gap=dma_close_gap,
+        dma_close_gap=dma_close_gap, dist=dist, vote=vote,
+        is_tender=is_tender, as_of=as_of,
     )
-
-    # Sync Expected Close milestone with guidance-adjusted
-    # P50/P75/P90 (guidance anchor may have shifted them)
     for ms in milestones:
         if ms.milestone == "Expected Close":
             ms.base_case_date = p50_date
             ms.extended_case_date = p75_date
             ms.stress_case_date = p90_date
+            if dist:
+                ms.date_basis = dist["base"]
             break
 
     # ── Scenarios ────────────────────────────────────────
@@ -202,21 +222,50 @@ async def assemble_timeline(
 
     # ── Risk flags ───────────────────────────────────────
 
-    risk_flags = _build_risk_flags(simulation, merger_agreement)
-
-    # Outside date check
-    prob_by_outside = None
-    outside_date = (
-        merger_agreement.outside_date if merger_agreement else None
+    risk_flags = _build_risk_flags(
+        simulation, merger_agreement, as_of=as_of,
     )
-    if outside_date and scenarios:
-        prob_by_outside = sum(
-            s.probability_pct for s in scenarios
-            if s.expected_close_date
-            and s.expected_close_date <= outside_date
+
+    # Share of draws that close by the outside date, in percent
+    prob_by_outside = None
+    if dist and dist.get("probability_by_outside_date") is not None:
+        prob_by_outside = round(
+            dist["probability_by_outside_date"] * 100, 1
         )
+        if p75_date and outside_date and p75_date > outside_date:
+            risk_flags.append(RiskFlag(
+                flag="Close may run past the outside date",
+                severity=(
+                    "high" if p50_date and p50_date > outside_date
+                    else "medium"
+                ),
+                detail=(
+                    f"{prob_by_outside:.0f}% of the distribution closes "
+                    f"by the outside date {outside_date.isoformat()}"
+                ),
+            ))
 
     comp_count = ts.get("comp_count", 0) if ts else 0
+
+    timing_basis = {}
+    if dist:
+        timing_basis = {
+            k: dist[k] for k in (
+                "base", "base_p50", "floor_p50", "floor_p90",
+                "floor_binding_share", "p_extended_any", "track_p50s",
+                "tracks_used", "approvals", "vote", "conditioned",
+            )
+        }
+        if isinstance(timing_basis["vote"].get("day"), float):
+            timing_basis["vote"] = dict(timing_basis["vote"])
+    if guidance_window is not None:
+        timing_basis["guidance"] = {
+            "source": guidance_window.source,
+            "text": guidance_window.text,
+            "earliest": guidance_window.earliest.isoformat(),
+            "latest": guidance_window.latest.isoformat(),
+            "midpoint": guidance_window.midpoint.isoformat(),
+        }
 
     return DealTimingReport(
         acquirer=deal_params.acquirer_name,
@@ -237,8 +286,22 @@ async def assemble_timeline(
         enforcement_regime="normal",
         comparable_deals_used=comp_count,
         jurisdictions_modeled=modeled_jurisdictions(simulation),
+        timing_basis=timing_basis,
         generated_at=date.today().isoformat(),
     )
+
+
+_BASIS_NOTES = {
+    "filed": "Filed (actual date)",
+    "filed_undated": "Filed; filing date not recorded",
+    "mars_expected": "Expected filing date from MARS",
+    "mars_expected_passed": "Expected filing date passed without a filing",
+    "dma_deadline": "DMA file-by date",
+    "dma_deadline_passed": "DMA file-by date passed without a filing",
+    "comparable_lag": "Filing lag on comparable deals",
+    "machine_lag": "Typical filing lag for this review",
+    "cleared": "Cleared",
+}
 
 
 def _build_milestones(
@@ -247,244 +310,168 @@ def _build_milestones(
     announcement: date,
     timeline_stats: dict | None = None,
     dma_close_gap: int = 3,
+    dist: dict | None = None,
+    vote: dict | None = None,
+    is_tender: bool = False,
+    as_of: date | None = None,
 ) -> list[MilestoneRow]:
-    """Build full milestone timeline from simulation + empirical
-    data + DMA provisions.
+    """The schedule as a table: a filing row and a clearance row per
+    approval, the vote (or tender expiry), and the close.
 
-    Milestone sequence for a typical merger:
-      1. Antitrust filings (HSR, EC, SAMR, PUCs...)
-      2. Preliminary Proxy / S-4 Filed
-      3. Antitrust clearances
-      4. Definitive Proxy Mailed
-      5. Shareholder Vote
-      6. Expected Close (last condition + DMA gap)
+    Dates that have happened are shown as actual.  For a pending
+    approval the base case is the clean review, the extended case the
+    extended review (with its probability on the row), the stress case
+    the long end of the extended review.
     """
-    milestones = []
     ts = timeline_stats or {}
+    if dist is None:
+        dist = build_close_distribution(
+            simulation=simulation, timeline_stats=ts or None,
+            announcement_date=announcement, vote=vote,
+            is_tender=is_tender, dma_close_gap=dma_close_gap,
+        ) or {}
+    approvals = dist.get("approvals") or {}
+    milestones: list[MilestoneRow] = []
 
-    # ── Efforts standard multiplier ──────────────────────
-    efforts = ""
-    if merger_agreement:
-        efforts = (
-            merger_agreement.efforts_standard or ""
-        ).lower()
-    if "hell" in efforts or "best" in efforts:
-        filing_mult = 0.85
-    elif "reasonable" in efforts:
-        filing_mult = 1.0
-    else:
-        filing_mult = 1.1
+    def day(offset) -> date | None:
+        if offset is None:
+            return None
+        return announcement + timedelta(days=int(round(offset)))
 
-    # ── Empirical timing defaults ────────────────────────
-    emp_filing_p50 = _ts_val(ts, "announcement_to_filing", "p50") or 15
-    emp_filing_p75 = _ts_val(ts, "announcement_to_filing", "p75") or 25
-    emp_filing_p90 = _ts_val(ts, "announcement_to_filing", "p90") or 40
-    emp_clear_p50 = _ts_val(ts, "filing_to_clearance", "p50") or 30
-    emp_clear_p75 = _ts_val(ts, "filing_to_clearance", "p75") or 60
-    emp_clear_p90 = _ts_val(ts, "filing_to_clearance", "p90") or 90
+    efforts = (
+        (merger_agreement.efforts_standard or "") if merger_agreement else ""
+    )
 
-    # ── 1. Antitrust / regulatory filings ────────────────
-    latest_clear_p50 = 0
-    latest_clear_p75 = 0
-    latest_clear_p90 = 0
-
+    filing_rows, clearance_rows = [], []
     for jur_sim in simulation.jurisdictions:
-        # Rare possibilities remain modeled, but are not dated filing obligations.
-        if jur_sim.applicability < 0.5:
+        label = jur_sim.jurisdiction_label or jur_sim.jurisdiction.value
+        a = approvals.get(label)
+        # Rare possibilities stay in the distribution but are not dated
+        # filing obligations.
+        if a is None or jur_sim.applicability < 0.5:
             continue
-        # Use jurisdiction_label (actual name) not enum
-        jur_label = (
-            jur_sim.jurisdiction_label
-            or jur_sim.jurisdiction.value
-        )
+        basis = a["basis"]
+        note = _BASIS_NOTES.get(basis, basis)
+        deadline = jur_sim.contractual_filing_deadline
+        if (deadline is None and jur_sim.expected_filing_date
+                and jur_sim.expected_filing_basis == "dma_deadline"):
+            deadline = jur_sim.expected_filing_date
 
-        # Filing date: DMA contractual deadline > empirical
-        contractual = (
-            jur_sim.contractual_filing_deadline_days
-        )
-        if contractual:
-            f_p50 = contractual
-            f_p75 = contractual
-            f_p90 = contractual
+        filed = jur_sim.filing_date
+        if filed or jur_sim.status in ("filed", "extended", "cleared"):
+            filing_rows.append(MilestoneRow(
+                milestone=f"{label} Filing", jurisdiction=label,
+                contractual_deadline=deadline,
+                base_case_date=filed, actual_date=filed,
+                extended_case_date=filed, stress_case_date=filed,
+                status="passed",
+                date_basis="filed" if filed else "filed_undated",
+                notes=("Filed" if filed
+                       else "Filed; filing date not recorded"),
+            ))
         else:
-            f_p50 = int(emp_filing_p50 * filing_mult)
-            f_p75 = int(emp_filing_p75 * filing_mult)
-            f_p90 = int(emp_filing_p90 * filing_mult)
+            dated = basis in ("mars_expected", "dma_deadline")
+            filing_rows.append(MilestoneRow(
+                milestone=f"{label} Filing", jurisdiction=label,
+                contractual_deadline=deadline,
+                base_case_date=day(a["filing_p50"]),
+                extended_case_date=day(a["filing_p75"]),
+                stress_case_date=day(a["filing_p90"]),
+                status="expected" if dated else "estimated",
+                date_basis=basis,
+                risk_flags=(
+                    ["filing overdue"] if basis.endswith("_passed") else []
+                ),
+                notes=note + (f"; DMA: {efforts}" if efforts else ""),
+            ))
 
-        milestones.append(MilestoneRow(
-            milestone=f"{jur_label} Filing",
-            jurisdiction=jur_label,
-            contractual_deadline=(
-                jur_sim.contractual_filing_deadline
-            ),
-            base_case_date=(
-                announcement + timedelta(days=f_p50)
-            ),
-            extended_case_date=(
-                announcement + timedelta(days=f_p75)
-            ),
-            stress_case_date=(
-                announcement + timedelta(days=f_p90)
-            ),
+        if jur_sim.status == "cleared":
+            cleared = jur_sim.clearance_date
+            clearance_rows.append(MilestoneRow(
+                milestone=f"{label} Clearance", jurisdiction=label,
+                base_case_date=cleared, actual_date=cleared,
+                extended_case_date=cleared, stress_case_date=cleared,
+                status="passed", date_basis="cleared",
+                notes=("Cleared" if cleared
+                       else "Cleared; date not recorded"),
+            ))
+            continue
+        p_ext = a["p_extended"]
+        base = a["clean_p50"] if a["clean_p50"] is not None else a["clear_p50"]
+        if a["extended_p50"] is not None:
+            extended, stress = a["extended_p50"], a["extended_p90"]
+        else:
+            extended = a["clean_p90"] or a["clear_p75"]
+            stress = a["clear_p90"]
+        flags = []
+        if jur_sim.status == "extended":
+            flags.append("extended review in progress")
+        elif p_ext >= 0.15:
+            flags.append(f"extended review {p_ext:.0%}")
+        clearance_rows.append(MilestoneRow(
+            milestone=f"{label} Clearance", jurisdiction=label,
+            contractual_deadline=jur_sim.review_deadline,
+            base_case_date=day(base),
+            extended_case_date=day(max(extended, base)),
+            stress_case_date=day(max(stress, extended, base)),
+            status="expected" if a["dated"] else "estimated",
+            date_basis=basis,
+            extended_probability=round(p_ext, 3),
+            risk_flags=flags,
             notes=(
-                f"DMA: {efforts}" if efforts else ""
+                "In extended review" if jur_sim.status == "extended"
+                else f"Base: clean review. Extended review {p_ext:.0%}"
             ),
         ))
 
-        # Clearance date: filing + review duration
-        c_p50 = f_p50 + int(emp_clear_p50)
-        c_p75 = f_p75 + int(emp_clear_p75)
-        c_p90 = f_p90 + int(emp_clear_p90)
+    milestones.extend(filing_rows)
+    milestones.extend(clearance_rows)
 
-        # Use state machine duration if longer
-        sm_p50 = jur_sim.expected_duration_days_p50
-        sm_p75 = jur_sim.expected_duration_days_p75
-        sm_p90 = jur_sim.expected_duration_days_p90
-        c_p50 = max(c_p50, sm_p50)
-        c_p75 = max(c_p75, sm_p75)
-        c_p90 = max(c_p90, sm_p90)
-
+    # ── Vote / tender ────────────────────────────────────
+    vote = vote or dist.get("vote") or {}
+    name = "Tender Expiry" if is_tender else "Shareholder Vote"
+    if vote.get("day") is not None:
+        d = vote.get("date") or day(vote["day"])
+        passed = vote.get("status") == "passed"
         milestones.append(MilestoneRow(
-            milestone=f"{jur_label} Clearance",
-            jurisdiction=jur_label,
-            base_case_date=(
-                announcement + timedelta(days=c_p50)
-            ),
-            extended_case_date=(
-                announcement + timedelta(days=c_p75)
-            ),
-            stress_case_date=(
-                announcement + timedelta(days=c_p90)
-            ),
-            risk_flags=[
-                p.path_label
-                for p in jur_sim.possible_paths
-                if not p.is_terminal_clear
-                and p.path_probability > 0.05
-            ],
+            milestone=name, jurisdiction="SEC",
+            base_case_date=d, extended_case_date=d, stress_case_date=d,
+            actual_date=d if passed else None,
+            status=vote.get("status") or "estimated",
+            date_basis=vote.get("basis") or "",
+            notes=(vote.get("basis") or "").capitalize(),
+        ))
+    elif not is_tender and _ts_val(ts, "announcement_to_vote", "p50"):
+        floor = (
+            (as_of - announcement).days + 1 if as_of else 0
+        )
+        milestones.append(MilestoneRow(
+            milestone=name, jurisdiction="SEC",
+            base_case_date=day(max(
+                _ts_val(ts, "announcement_to_vote", "p50"), floor)),
+            extended_case_date=day(max(
+                _ts_val(ts, "announcement_to_vote", "p75"), floor)),
+            stress_case_date=day(max(
+                _ts_val(ts, "announcement_to_vote", "p90"), floor)),
+            status="estimated", date_basis="comparable_interval",
+            notes="Announcement-to-vote interval on comparable deals",
         ))
 
-        latest_clear_p50 = max(latest_clear_p50, c_p50)
-        latest_clear_p75 = max(latest_clear_p75, c_p75)
-        latest_clear_p90 = max(latest_clear_p90, c_p90)
-
-    # ── 2. Preliminary Proxy / S-4 Filed ─────────────────
-    proxy_p50 = _ts_val(ts, "announcement_to_proxy", "p50")
-    proxy_s4 = _ts_val(ts, "announcement_to_s4", "p50")
-    prelim_p50 = proxy_p50 or proxy_s4 or 30
-    prelim_p75 = (
-        _ts_val(ts, "announcement_to_proxy", "p75")
-        or _ts_val(ts, "announcement_to_s4", "p75")
-        or 45
-    )
-    prelim_p90 = (
-        _ts_val(ts, "announcement_to_proxy", "p90")
-        or _ts_val(ts, "announcement_to_s4", "p90")
-        or 60
-    )
-
+    # ── Close ────────────────────────────────────────────
     milestones.append(MilestoneRow(
-        milestone="Preliminary Proxy/S-4 Filed",
-        jurisdiction="SEC",
-        base_case_date=(
-            announcement + timedelta(days=int(prelim_p50))
-        ),
-        extended_case_date=(
-            announcement + timedelta(days=int(prelim_p75))
-        ),
-        stress_case_date=(
-            announcement + timedelta(days=int(prelim_p90))
-        ),
-    ))
-
-    # ── 3. Definitive Proxy Mailed ───────────────────────
-    # ~30-60 days after preliminary (SEC review + revisions)
-    def_p50 = int(prelim_p50) + 45
-    def_p75 = int(prelim_p75) + 55
-    def_p90 = int(prelim_p90) + 70
-
-    milestones.append(MilestoneRow(
-        milestone="Definitive Proxy Mailed",
-        jurisdiction="SEC",
-        base_case_date=(
-            announcement + timedelta(days=def_p50)
-        ),
-        extended_case_date=(
-            announcement + timedelta(days=def_p75)
-        ),
-        stress_case_date=(
-            announcement + timedelta(days=def_p90)
-        ),
-    ))
-
-    # ── 4. Shareholder Vote ──────────────────────────────
-    vote_p50 = _ts_val(ts, "announcement_to_vote", "p50")
-    vote_p75 = _ts_val(ts, "announcement_to_vote", "p75")
-    vote_p90 = _ts_val(ts, "announcement_to_vote", "p90")
-
-    # If no empirical, derive from def proxy + 25 days
-    if not vote_p50:
-        vote_p50 = def_p50 + 25
-        vote_p75 = def_p75 + 30
-        vote_p90 = def_p90 + 35
-
-    milestones.append(MilestoneRow(
-        milestone="Shareholder Vote",
-        jurisdiction="SEC",
-        base_case_date=(
-            announcement + timedelta(days=int(vote_p50))
-        ),
-        extended_case_date=(
-            announcement + timedelta(days=int(vote_p75))
-        ),
-        stress_case_date=(
-            announcement + timedelta(days=int(vote_p90))
-        ),
-    ))
-
-    # ── 5. Expected Close ────────────────────────────────
-    # Close = max(last regulatory clearance, vote) + DMA gap
-    last_condition_p50 = max(latest_clear_p50, vote_p50)
-    last_condition_p75 = max(latest_clear_p75, vote_p75)
-    last_condition_p90 = max(latest_clear_p90, vote_p90)
-
-    close_p50 = int(last_condition_p50) + dma_close_gap
-    close_p75 = int(last_condition_p75) + dma_close_gap
-    close_p90 = int(last_condition_p90) + dma_close_gap
-
-    # Also check empirical total as floor
-    emp_total_p50 = _ts_val(ts, "announcement_to_close", "p50")
-    emp_total_p75 = _ts_val(ts, "announcement_to_close", "p75")
-    emp_total_p90 = _ts_val(ts, "announcement_to_close", "p90")
-    if emp_total_p50:
-        close_p50 = max(close_p50, int(emp_total_p50))
-    if emp_total_p75:
-        close_p75 = max(close_p75, int(emp_total_p75))
-    if emp_total_p90:
-        close_p90 = max(close_p90, int(emp_total_p90))
-
-    milestones.append(MilestoneRow(
-        milestone="Expected Close",
-        jurisdiction="",
+        milestone="Expected Close", jurisdiction="ALL",
         contractual_deadline=(
-            merger_agreement.outside_date
-            if merger_agreement else None
+            merger_agreement.outside_date if merger_agreement else None
         ),
-        base_case_date=(
-            announcement + timedelta(days=close_p50)
-        ),
-        extended_case_date=(
-            announcement + timedelta(days=close_p75)
-        ),
-        stress_case_date=(
-            announcement + timedelta(days=close_p90)
-        ),
+        base_case_date=day(dist.get("p50")),
+        extended_case_date=day(dist.get("p75")),
+        stress_case_date=day(dist.get("p90")),
+        status="estimated", date_basis=dist.get("base") or "",
         notes=(
-            f"{dma_close_gap} BD after all conditions "
-            f"per DMA"
+            f"P50 / P75 / P90. Closing {dma_close_gap} business days "
+            f"after the last condition (DMA)"
         ),
     ))
-
     return milestones
 
 
@@ -568,12 +555,45 @@ def _build_scenarios(
 def _build_risk_flags(
     simulation: FullSimulationResult,
     merger_agreement: ParsedMergerAgreement | None,
+    as_of: date | None = None,
 ) -> list[RiskFlag]:
     """Build risk flag list from simulation results."""
     flags = []
 
     for jur_sim in simulation.jurisdictions:
-        jur = jur_sim.jurisdiction.value
+        jur = jur_sim.jurisdiction_label or jur_sim.jurisdiction.value
+
+        if jur_sim.status == "extended":
+            flags.append(RiskFlag(
+                flag="Extended review in progress",
+                severity="high", jurisdiction=jur,
+                detail=(
+                    f"{jur} is in an extended review"
+                    + (f" since {jur_sim.extended_start_date.isoformat()}"
+                       if jur_sim.extended_start_date else "")
+                ),
+            ))
+            continue
+        if jur_sim.status == "cleared":
+            continue
+        if (as_of and jur_sim.status == "not_filed"
+                and jur_sim.expected_filing_date
+                and jur_sim.expected_filing_date < as_of):
+            late = (as_of - jur_sim.expected_filing_date).days
+            source = (
+                "DMA file-by date"
+                if jur_sim.expected_filing_basis == "dma_deadline"
+                else "expected filing date"
+            )
+            flags.append(RiskFlag(
+                flag=f"{jur} filing overdue by {late} days",
+                severity="high" if late > 30 else "medium",
+                jurisdiction=jur,
+                detail=(
+                    f"{source} {jur_sim.expected_filing_date.isoformat()} "
+                    f"has passed and MARS shows no filing"
+                ),
+            ))
 
         # Second request / Phase 2 probability flags
         for path in jur_sim.possible_paths:

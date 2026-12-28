@@ -19,6 +19,15 @@ from datetime import date
 from typing import Optional
 
 
+# State-id fragments that mark an extended review in any machine.
+_EXTENDED_STATE_KEYS = (
+    "second_request", "compliance", "phase_2", "phase_3", "investigation",
+    "extended", "formal_review", "litigation", "consent_decree",
+    "settlement", "presidential", "with_conditions", "with_commitments",
+    "with_remedies", "with_mitigation",
+)
+
+
 def expected_path_durations(paths: list[PathOutcome]) -> tuple[int, int, int]:
     """Probability-weighted path duration summaries, retaining integer days."""
     total_prob = sum(p.path_probability for p in paths) or 1.0
@@ -61,6 +70,22 @@ class BaseRegulatoryStateMachine(ABC):
     def terminal_states(self) -> set[str]:
         """Return set of terminal state IDs."""
         pass
+
+    def pre_filing_states(self) -> set[str]:
+        """States that precede the formal filing.  Their durations are
+        the filing lag; the rest of a path is the review itself.  The
+        schedule replaces the lag with the actual or expected filing date
+        when MARS has one."""
+        return {"not_filed", "filed"}
+
+    def is_extended_state(self, state_id: str) -> bool:
+        """Does this state belong to an extended review?"""
+        # whole words only: "informal_review" is not "formal_review"
+        return any(
+            state_id == k or state_id.startswith(k + "_")
+            or f"_{k}" in state_id
+            for k in _EXTENDED_STATE_KEYS
+        )
 
     def simulate(
         self,
@@ -108,6 +133,16 @@ class BaseRegulatoryStateMachine(ABC):
 
             terminal = path_states[-1] if path_states else ""
             is_clear = terminal in clear_terminals
+            pre_states = self.pre_filing_states()
+            pre = [
+                sum(getattr(duration_map[s], f"duration_{pct}_days")
+                    for s in path_states
+                    if s in duration_map and s in pre_states)
+                for pct in ("p50", "p75", "p90")
+            ]
+            is_extended = any(
+                self.is_extended_state(s) for s in path_states
+            )
 
             possible_paths.append(PathOutcome(
                 path_id=f"{self.jurisdiction().value.lower()}_path_{i}",
@@ -118,6 +153,10 @@ class BaseRegulatoryStateMachine(ABC):
                 total_duration_days_p90=p90,
                 path_probability=prob,
                 is_terminal_clear=is_clear,
+                pre_filing_days_p50=pre[0],
+                pre_filing_days_p75=pre[1],
+                pre_filing_days_p90=pre[2],
+                is_extended=is_extended,
             ))
 
         # Sort by probability descending
