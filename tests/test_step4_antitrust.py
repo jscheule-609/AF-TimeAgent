@@ -78,8 +78,15 @@ async def test_significant_overlap_without_share_maps_to_high(monkeypatch):
     assert result.second_request_probability_base == pytest.approx(0.35)
 
 
-def test_share_and_rating_take_precedence_over_overlap_level():
-    # rating > combined share > overlap level
+def test_small_share_does_not_hide_significant_overlap():
+    # A single-market share (e.g. 9.4%) must not lower the overlap level
+    r = s4._build_from_mars(_placeholder_row(
+        product_market_overlap="SIGNIFICANT", combined_market_share_pct=9.4))
+    assert (r.overlap_type, r.overlap_severity) == ("horizontal", "high")
+
+
+def test_rating_wins_then_stronger_of_share_and_overlap_level():
+    # rating > max(combined share, overlap level)
     r = s4._build_from_mars(_placeholder_row(
         product_market_overlap="LIMITED", combined_market_share_pct=30.0))
     assert (r.overlap_type, r.overlap_severity) == ("horizontal", "medium")

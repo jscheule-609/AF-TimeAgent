@@ -132,17 +132,18 @@ def _build_from_mars(mars: dict) -> OverlapAssessment:
 
     if risk_rating in ("high", "medium", "low"):
         severity = risk_rating
-    elif share:
-        if share > 40:
-            severity = "high"
-        elif share > 25:
-            severity = "medium"
-        elif share > 10:
-            severity = "low"
     else:
-        # No rating and no share estimate: the analyst's overlap level is
-        # the only severity signal (SIGNIFICANT overlap was "none" before).
-        severity = level_severity
+        # Use the stronger of the two signals. A share is often for one
+        # market only, so a small one must not hide a SIGNIFICANT overlap.
+        share_severity = "none"
+        if share:
+            if share > 40:
+                share_severity = "high"
+            elif share > 25:
+                share_severity = "medium"
+            elif share > 10:
+                share_severity = "low"
+        severity = max(share_severity, level_severity, key=_SEVERITY_RANK.__getitem__)
 
     base_sr_prob = 0.03
     if severity == "high":
