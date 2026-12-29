@@ -131,12 +131,12 @@ FILING_THRESHOLDS = {
 }
 
 # How often the review happened when the threshold check gave this verdict, in
-# the 154-deal test (docs/FILING_THRESHOLDS.md). Used as the probability that
-# the review applies. EC "unlikely" had 0 of 3: too few for a rate.
+# the 614-deal test (docs/FILING_THRESHOLDS.md). Used as the probability that
+# the review applies.
 FILING_THRESHOLD_RATES = {
-    ("EC", "met"): 0.80, ("EC", "likely"): 0.80,
-    ("SAMR", "met"): 0.74, ("SAMR", "likely"): 0.74, ("SAMR", "unlikely"): 0.23,
-    ("CMA", "met"): 0.12, ("CMA", "likely"): 0.12,
+    ("EC", "met"): 0.69, ("EC", "likely"): 0.50, ("EC", "unlikely"): 0.15,
+    ("SAMR", "met"): 0.85, ("SAMR", "likely"): 0.50, ("SAMR", "unlikely"): 0.15,
+    ("CMA", "met"): 0.18, ("CMA", "likely"): 0.18,
 }
 
 # Units of currency per US dollar, yearly averages:

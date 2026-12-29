@@ -4,6 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from config.constants import FILING_THRESHOLD_RATES
 from pipeline import step5_regulatory_map
 from pipeline.step5_regulatory_map import (
     _apply_calibrated_activation, _apply_threshold_checks, map_jurisdictions,
@@ -48,6 +49,15 @@ def test_total_revenue_is_a_ceiling_without_a_table():
 def test_missing_report_or_unknown_currency_gives_no_checks():
     assert check_thresholds(BIG, None, ANNOUNCED) == []
     assert check_thresholds(BIG, report(5, currency="XAF", US=5), ANNOUNCED) == []
+
+
+def test_non_us_total_beside_a_few_countries_leaves_room_for_europe():
+    # Cummins 2021: US, China, India and "Non-US" add up to the total
+    acquirer = report(24, US=12.5, CN=3.2, OTHER_COUNTRY=1.1, FOREIGN=7.2)
+    assert regional_sales(acquirer, ANNOUNCED).eu.high == pytest.approx(7.2 * B)
+    # here "Non-US" is all sales abroad and already contains China and Europe
+    inside = report(24, US=12, CN=4, EUROPE=8, FOREIGN=12)
+    assert regional_sales(inside, ANNOUNCED).eu.high == pytest.approx(8 * B)
 
 
 def test_samr_threshold_follows_the_announcement_date():
@@ -111,7 +121,7 @@ def test_verdicts_become_probabilities_and_existing_evidence_stands():
     assert ruled_out == frozenset()
     assert requirements["EC"] is existing
     samr = requirements["SAMR"]
-    assert not samr.is_required and samr.applicability == 0.74
+    assert not samr.is_required and samr.applicability == FILING_THRESHOLD_RATES["SAMR", "met"]
     assert samr.revenue_data["verdict"] == "met"
 
 
