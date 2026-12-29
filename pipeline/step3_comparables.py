@@ -27,16 +27,22 @@ async def find_comparables(
     tenk_target: ParsedTenK | None,
     merger_agreement: ParsedMergerAgreement | None,
     overlap: OverlapAssessment | None = None,
+    as_of: date | None = None,
 ) -> list[ComparableGroup]:
-    """Find and score three groups of comparable deals."""
+    """Find and score three groups of comparable deals.
+
+    *as_of* (backtests) keeps only deals finished before that date and
+    weights them by their age on it; None means today.
+    """
     import asyncio
     settings = Settings()
+    today = as_of or date.today()
 
     # Query all three groups in parallel
     group_i_raw, group_ii_raw, group_iii_raw = await asyncio.gather(
-        get_acquirer_prior_deals(deal_params.acquirer_name, settings.max_comparables_per_group),
-        get_sector_comparable_deals(deal_params.industry, settings.comparable_lookback_years, settings.max_comparables_per_group),
-        get_size_matched_deals(deal_params.deal_value_usd, settings.comparable_lookback_years, settings.max_comparables_per_group),
+        get_acquirer_prior_deals(deal_params.acquirer_name, settings.max_comparables_per_group, as_of=as_of),
+        get_sector_comparable_deals(deal_params.industry, settings.comparable_lookback_years, settings.max_comparables_per_group, as_of=as_of),
+        get_size_matched_deals(deal_params.deal_value_usd, settings.comparable_lookback_years, settings.max_comparables_per_group, as_of=as_of),
         return_exceptions=True,
     )
 
@@ -76,9 +82,9 @@ async def find_comparables(
             )
             # Time weight
             if comp.close_date:
-                months = (date.today() - comp.close_date).days / 30.44
+                months = (today - comp.close_date).days / 30.44
             else:
-                months = (date.today() - comp.announcement_date).days / 30.44
+                months = (today - comp.announcement_date).days / 30.44
             tw = compute_time_weight(months, settings.time_weight_half_life_months)
 
             comp.similarity_score = score

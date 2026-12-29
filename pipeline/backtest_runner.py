@@ -38,6 +38,11 @@ async def run_backtest_deal(
       - Step 2 comparable groups (filtered out post-query)
       - Step 4 antitrust MARS lookup (skipped)
 
+    Comparables and the target's own history are limited to deals finished
+    before this deal's announcement, as a prediction made that day would be.
+    (The global interval baseline, used when fewer than five comparables
+    have an interval, and the enforcement climate still read all of MARS.)
+
     With no_persist=True, never log a prediction to timing_predictions.
     """
     logger.info(
@@ -72,6 +77,7 @@ async def run_backtest_deal(
         assess_antitrust_overlap(tenk_acquirer, tenk_target, None),
         find_comparables(
             deal_params, tenk_acquirer, tenk_target, merger_agreement,
+            as_of=deal_params.announcement_date,
         ),
     )
 
@@ -120,6 +126,7 @@ async def run_backtest_deal(
         )
         target_prior = await get_target_prior_deals(
             deal_params.target_name,
+            as_of=deal_params.announcement_date,
         )
         target_prior = [
             r for r in target_prior

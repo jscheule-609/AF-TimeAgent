@@ -19,6 +19,21 @@ _cache: Optional[Dict[str, Any]] = None
 _fingerprint: Optional[str] = None
 
 
+def use_calibration(path: str | Path) -> None:
+    """Read calibration from *path* instead of the committed file.
+
+    For backtests that compare two calibrations; call it before the first
+    prediction of the process.
+    """
+    global _CALIBRATION_PATH, _cache, _fingerprint
+    path = Path(path)
+    if not path.exists():
+        raise FileNotFoundError(path)
+    _CALIBRATION_PATH = path
+    _cache = None
+    _fingerprint = None
+
+
 def calibration_fingerprint() -> Optional[str]:
     """``sha256[:12]`` of ``config/calibration.json`` (None if absent).
 

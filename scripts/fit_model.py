@@ -235,7 +235,7 @@ async def run(cutoff: date | None) -> dict:
 
     # Regulatory rates + cleaned durations (report closes the pool)
     from scripts.calibration_report import generate_report
-    reg = await generate_report()
+    reg = await generate_report(cutoff)
 
     cal = dict(reg)
     if size_model:
