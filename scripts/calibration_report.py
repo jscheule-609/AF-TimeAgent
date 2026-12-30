@@ -23,6 +23,7 @@ import argparse
 import asyncio
 import json
 from dataclasses import asdict, dataclass
+from datetime import date
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -34,6 +35,26 @@ from db.queries_comparables import D2_COHORT_FILTER
 # regulatory_reviews alone and are outcome-agnostic.  Every query keeps only
 # reviews seen to run (db.review_status): neither 'not_filed' nor
 # 'not_applicable'.
+#
+# Every query also names the review family its state machine models.  Since the
+# 2026-12 review audit a deal can hold several rows for one jurisdiction (US
+# bank and utility approvals, UK and EU foreign-investment and subsidy
+# reviews); by code alone they count as HSR / EC / CMA reviews.
+
+
+def _announced_before(cutoff: Optional[date]) -> str:
+    """Restrict ``deals d`` to deals announced before *cutoff*."""
+    return f"AND d.date_announced < DATE '{cutoff.isoformat()}'" if cutoff else ""
+
+
+def _reviews_before(cutoff: Optional[date]) -> str:
+    """The same restriction for queries that read regulatory_reviews alone."""
+    if not cutoff:
+        return ""
+    return (
+        "AND rr.deal_pk IN (SELECT d.deal_pk FROM deals d "
+        f"WHERE d.date_announced < DATE '{cutoff.isoformat()}')"
+    )
 
 
 @dataclass
@@ -68,7 +89,9 @@ async def _fetch_rows(
         return [dict(r) for r in rows]
 
 
-async def compute_hsr_stats(pool) -> Dict[str, Any]:
+async def compute_hsr_stats(
+    pool, cutoff: Optional[date] = None,
+) -> Dict[str, Any]:
     """Compute HSR second request rates and durations."""
     overall_rate_sql = f"""
         SELECT
@@ -80,9 +103,11 @@ async def compute_hsr_stats(pool) -> Dict[str, Any]:
         JOIN regulatory_reviews rr
             ON d.deal_pk = rr.deal_pk
             AND rr.jurisdiction_code = 'US'
+            AND rr.review_family = 'antitrust'
             AND rr.review_status NOT IN ('not_filed', 'not_applicable')
         WHERE d.deal_outcome = 'Closed'
           {D2_COHORT_FILTER}
+          {_announced_before(cutoff)}
     """
     overall_rate = await _fetch_scalar(pool, overall_rate_sql)
 
@@ -97,9 +122,11 @@ async def compute_hsr_stats(pool) -> Dict[str, Any]:
         JOIN regulatory_reviews rr
             ON d.deal_pk = rr.deal_pk
             AND rr.jurisdiction_code = 'US'
+            AND rr.review_family = 'antitrust'
             AND rr.review_status NOT IN ('not_filed', 'not_applicable')
         WHERE d.deal_outcome = 'Closed'
           {D2_COHORT_FILTER}
+          {_announced_before(cutoff)}
         GROUP BY d.gics_sector
         ORDER BY d.gics_sector
     """
@@ -124,11 +151,16 @@ async def compute_hsr_stats(pool) -> Dict[str, Any]:
             JOIN regulatory_reviews rr
                 ON d.deal_pk = rr.deal_pk
                 AND rr.jurisdiction_code = 'US'
+                AND rr.review_family = 'antitrust'
                 AND rr.review_status NOT IN ('not_filed', 'not_applicable')
             WHERE d.deal_outcome = 'Closed'
               {D2_COHORT_FILTER}
+              {_announced_before(cutoff)}
               AND rr.filing_date IS NOT NULL
               AND rr.clearance_date IS NOT NULL
+              -- used for the initial waiting period; the state machine
+              -- adds the second request itself
+              AND rr.phase_2_start_date IS NULL
               -- data-quality guard: ~6% of rows have clearance
               -- before filing (loader artifact); cap at 720d
               AND rr.clearance_date >= rr.filing_date
@@ -156,7 +188,9 @@ async def compute_hsr_stats(pool) -> Dict[str, Any]:
     }
 
 
-async def compute_ec_stats(pool) -> Dict[str, Any]:
+async def compute_ec_stats(
+    pool, cutoff: Optional[date] = None,
+) -> Dict[str, Any]:
     """Compute EC Phase 2 rates and durations."""
     rate_sql = f"""
         SELECT
@@ -168,13 +202,15 @@ async def compute_ec_stats(pool) -> Dict[str, Any]:
         JOIN regulatory_reviews rr
             ON d.deal_pk = rr.deal_pk
             AND rr.jurisdiction_code = 'EU'
+            AND rr.review_family = 'antitrust'
             AND rr.review_status NOT IN ('not_filed', 'not_applicable')
         WHERE d.deal_outcome = 'Closed'
           {D2_COHORT_FILTER}
+          {_announced_before(cutoff)}
     """
     phase2_rate = await _fetch_scalar(pool, rate_sql)
 
-    phase1_sql = """
+    phase1_sql = f"""
         SELECT
             percentile_cont(0.5)  WITHIN GROUP (
                 ORDER BY (rr.clearance_date - rr.filing_date)
@@ -187,17 +223,19 @@ async def compute_ec_stats(pool) -> Dict[str, Any]:
             ) AS p90
         FROM regulatory_reviews rr
         WHERE rr.jurisdiction_code = 'EU'
+          AND rr.review_family = 'antitrust'
           AND rr.review_status NOT IN ('not_filed', 'not_applicable')
           AND rr.filing_date IS NOT NULL
           AND rr.clearance_date IS NOT NULL
           AND rr.phase_2_start_date IS NULL
           AND rr.clearance_date >= rr.filing_date
           AND (rr.clearance_date - rr.filing_date) <= 720
+          {_reviews_before(cutoff)}
     """
     p1_rows = await _fetch_rows(pool, phase1_sql)
     p1 = p1_rows[0] if p1_rows else {}
 
-    phase2_sql = """
+    phase2_sql = f"""
         SELECT
             percentile_cont(0.5)  WITHIN GROUP (
                 ORDER BY (rr.clearance_date - rr.phase_2_start_date)
@@ -210,11 +248,13 @@ async def compute_ec_stats(pool) -> Dict[str, Any]:
             ) AS p90
         FROM regulatory_reviews rr
         WHERE rr.jurisdiction_code = 'EU'
+          AND rr.review_family = 'antitrust'
           AND rr.review_status NOT IN ('not_filed', 'not_applicable')
           AND rr.phase_2_start_date IS NOT NULL
           AND rr.clearance_date IS NOT NULL
           AND rr.clearance_date >= rr.phase_2_start_date
           AND (rr.clearance_date - rr.phase_2_start_date) <= 720
+          {_reviews_before(cutoff)}
     """
     p2_rows = await _fetch_rows(pool, phase2_sql)
     p2 = p2_rows[0] if p2_rows else {}
@@ -242,25 +282,29 @@ async def compute_ec_stats(pool) -> Dict[str, Any]:
     }
 
 
-async def compute_cma_stats(pool) -> Dict[str, Any]:
+async def compute_cma_stats(
+    pool, cutoff: Optional[date] = None,
+) -> Dict[str, Any]:
     """Compute CMA Phase 2 referral rates and durations."""
     rate_sql = f"""
         SELECT
             COUNT(*) FILTER (
-                WHERE rr.phase_2_outcome IS NOT NULL
+                WHERE rr.phase_2_start_date IS NOT NULL
             )::float
             / NULLIF(COUNT(*), 0) AS phase_2_rate
         FROM deals d
         JOIN regulatory_reviews rr
             ON d.deal_pk = rr.deal_pk
             AND rr.jurisdiction_code = 'GB'
+            AND rr.review_family = 'antitrust'
             AND rr.review_status NOT IN ('not_filed', 'not_applicable')
         WHERE d.deal_outcome = 'Closed'
           {D2_COHORT_FILTER}
+          {_announced_before(cutoff)}
     """
     phase2_rate = await _fetch_scalar(pool, rate_sql)
 
-    duration_sql = """
+    duration_sql = f"""
         SELECT
             percentile_cont(0.5)  WITHIN GROUP (
                 ORDER BY (rr.clearance_date - rr.filing_date)
@@ -273,11 +317,15 @@ async def compute_cma_stats(pool) -> Dict[str, Any]:
             ) AS p90
         FROM regulatory_reviews rr
         WHERE rr.jurisdiction_code = 'GB'
+          AND rr.review_family = 'antitrust'
           AND rr.review_status NOT IN ('not_filed', 'not_applicable')
           AND rr.filing_date IS NOT NULL
           AND rr.clearance_date IS NOT NULL
+          -- used for Phase 1; the state machine adds Phase 2 itself
+          AND rr.phase_2_start_date IS NULL
           AND rr.clearance_date >= rr.filing_date
           AND (rr.clearance_date - rr.filing_date) <= 720
+          {_reviews_before(cutoff)}
     """
     dur_rows = await _fetch_rows(pool, duration_sql)
     dur = dur_rows[0] if dur_rows else {}
@@ -299,7 +347,9 @@ async def compute_cma_stats(pool) -> Dict[str, Any]:
     }
 
 
-async def compute_samr_stats(pool) -> Dict[str, Any]:
+async def compute_samr_stats(
+    pool, cutoff: Optional[date] = None,
+) -> Dict[str, Any]:
     """Compute SAMR activation rate (how often SAMR review was filed)."""
     rate_sql = f"""
         SELECT
@@ -307,14 +357,17 @@ async def compute_samr_stats(pool) -> Dict[str, Any]:
             / NULLIF(
                 (SELECT COUNT(*) FROM deals d
                  WHERE d.deal_outcome = 'Closed'
-                 {D2_COHORT_FILTER}), 0
+                 {D2_COHORT_FILTER}
+                 {_announced_before(cutoff)}), 0
             ) AS samr_applicable_rate
         FROM regulatory_reviews rr
         JOIN deals d ON rr.deal_pk = d.deal_pk
         WHERE rr.jurisdiction_code = 'CN'
+          AND rr.review_family = 'antitrust'
           AND rr.review_status NOT IN ('not_filed', 'not_applicable')
           AND d.deal_outcome = 'Closed'
           {D2_COHORT_FILTER}
+          {_announced_before(cutoff)}
     """
     applicable_rate = await _fetch_scalar(pool, rate_sql)
 
@@ -327,7 +380,9 @@ async def compute_samr_stats(pool) -> Dict[str, Any]:
     }
 
 
-async def compute_cfius_stats(pool) -> Dict[str, Any]:
+async def compute_cfius_stats(
+    pool, cutoff: Optional[date] = None,
+) -> Dict[str, Any]:
     """Compute CFIUS review activation rate."""
     rate_sql = f"""
         SELECT
@@ -335,14 +390,17 @@ async def compute_cfius_stats(pool) -> Dict[str, Any]:
             / NULLIF(
                 (SELECT COUNT(*) FROM deals d
                  WHERE d.deal_outcome = 'Closed'
-                 {D2_COHORT_FILTER}), 0
+                 {D2_COHORT_FILTER}
+                 {_announced_before(cutoff)}), 0
             ) AS cfius_review_rate
         FROM regulatory_reviews rr
         JOIN deals d ON rr.deal_pk = d.deal_pk
         WHERE rr.jurisdiction_code = 'CFIUS'
+          AND rr.review_family = 'foreign_investment'
           AND rr.review_status NOT IN ('not_filed', 'not_applicable')
           AND d.deal_outcome = 'Closed'
           {D2_COHORT_FILTER}
+          {_announced_before(cutoff)}
     """
     review_rate = await _fetch_scalar(pool, rate_sql)
 
@@ -359,14 +417,15 @@ def _to_float(val: Any) -> Optional[float]:
     return float(val) if val is not None else None
 
 
-async def generate_report() -> Dict[str, Any]:
+async def generate_report(cutoff: Optional[date] = None) -> Dict[str, Any]:
+    """Rates and durations; with *cutoff*, of deals announced before it."""
     pool = await get_pool()
     try:
-        hsr = await compute_hsr_stats(pool)
-        ec = await compute_ec_stats(pool)
-        cma = await compute_cma_stats(pool)
-        samr = await compute_samr_stats(pool)
-        cfius = await compute_cfius_stats(pool)
+        hsr = await compute_hsr_stats(pool, cutoff)
+        ec = await compute_ec_stats(pool, cutoff)
+        cma = await compute_cma_stats(pool, cutoff)
+        samr = await compute_samr_stats(pool, cutoff)
+        cfius = await compute_cfius_stats(pool, cutoff)
 
         def _serialize(obj: Any) -> Any:
             if isinstance(obj, (RateSummary, DurationSummary)):
@@ -417,9 +476,14 @@ def main() -> None:
         default=None,
         help="Write JSON report to file instead of stdout",
     )
+    parser.add_argument(
+        "--cutoff", type=str, default=None,
+        help="Only deals announced before this date (YYYY-MM-DD)",
+    )
     args = parser.parse_args()
 
-    report = asyncio.run(generate_report())
+    cutoff = date.fromisoformat(args.cutoff) if args.cutoff else None
+    report = asyncio.run(generate_report(cutoff))
     report_json = json.dumps(report, indent=2, default=str)
 
     if args.output:

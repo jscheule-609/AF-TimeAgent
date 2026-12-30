@@ -1,0 +1,161 @@
+{
+  "hsr": {
+    "rates": {
+      "name": "hsr_second_request_rate",
+      "observed": 0.0861101946552293,
+      "model_base": 0.095
+    },
+    "rates_by_sector": [
+      {
+        "sector": "Communication Services",
+        "second_request_rate": 0.1444866920152091
+      },
+      {
+        "sector": "Consumer Discretionary",
+        "second_request_rate": 0.09743589743589744
+      },
+      {
+        "sector": "Consumer Staples",
+        "second_request_rate": 0.10052910052910052
+      },
+      {
+        "sector": "Energy",
+        "second_request_rate": 0.07216494845360824
+      },
+      {
+        "sector": "Financials",
+        "second_request_rate": 0.03125
+      },
+      {
+        "sector": "Health Care",
+        "second_request_rate": 0.10507880910683012
+      },
+      {
+        "sector": "Industrials",
+        "second_request_rate": 0.09105431309904154
+      },
+      {
+        "sector": "Information Technology",
+        "second_request_rate": 0.06153846153846154
+      },
+      {
+        "sector": "Materials",
+        "second_request_rate": 0.09090909090909091
+      },
+      {
+        "sector": "Real Estate",
+        "second_request_rate": 0
+      },
+      {
+        "sector": "Utilities",
+        "second_request_rate": 0.07272727272727272
+      }
+    ],
+    "durations": {
+      "name": "hsr_clearance_days_from_filing",
+      "p50": 17.0,
+      "p75": 30.0,
+      "p90": 32.0
+    },
+    "size_model": {
+      "intercept": -6.01498,
+      "log10_value_usd_m": 1.14251,
+      "n": 2311,
+      "second_requests": 222
+    }
+  },
+  "ec": {
+    "rates": {
+      "name": "ec_phase_2_rate",
+      "observed": 0.05325443786982249,
+      "model_base": 0.03
+    },
+    "phase1_durations": {
+      "name": "ec_phase1_days_from_filing",
+      "p50": 35.0,
+      "p75": 40.0,
+      "p90": 50.0
+    },
+    "phase2_durations": {
+      "name": "ec_phase2_days_from_phase2_open",
+      "p50": 163.5,
+      "p75": 201.0,
+      "p90": 236.10000000000002
+    }
+  },
+  "cma": {
+    "rates": {
+      "name": "cma_phase_2_rate",
+      "observed": 0.0784313725490196,
+      "model_base": 0.05
+    },
+    "durations": {
+      "name": "cma_clearance_days_from_filing",
+      "p50": 55.0,
+      "p75": 77.0,
+      "p90": 112.0
+    }
+  },
+  "samr": {
+    "rates": {
+      "name": "samr_applicable_rate",
+      "observed": 0.04806687565308255,
+      "model_base": null
+    }
+  },
+  "cfius": {
+    "rates": {
+      "name": "cfius_review_rate",
+      "observed": 0.04737025426680599,
+      "model_base": null
+    }
+  },
+  "guidance": {
+    "residual_quantiles": {
+      "p10": -114.0,
+      "p25": -37.0,
+      "p50": 0.0,
+      "p75": 12.0,
+      "p90": 76.7
+    },
+    "n": 1614,
+    "mean": -10.2,
+    "mae": 46.7
+  },
+  "aft_model": {
+    "coefficients": {
+      "cross_border": 0.0,
+      "hostile_flag": -0.29552,
+      "intercept": 4.19406,
+      "log_value": 0.27222,
+      "sector:Communication Services": 0.45339,
+      "sector:Consumer Discretionary": 0.35026,
+      "sector:Consumer Staples": 0.30135,
+      "sector:Energy": 0.18966,
+      "sector:Financials": 0.63294,
+      "sector:Health Care": 0.13741,
+      "sector:Industrials": 0.32264,
+      "sector:Information Technology": 0.19763,
+      "sector:Materials": 0.21265,
+      "sector:Real Estate": 0.30255,
+      "sector:Utilities": 1.09358,
+      "stock_flag": 0.33967
+    },
+    "residual_quantiles": {
+      "p10": -0.6865,
+      "p25": -0.3622,
+      "p50": -0.0169,
+      "p75": 0.335,
+      "p90": 0.6986
+    },
+    "residual_sigma": 0.5437,
+    "n": 5739,
+    "train_cutoff": "2023-01-01",
+    "fit_date": "2026-12-29"
+  },
+  "track_weights": {
+    "mechanism": 0.35,
+    "corpus": 0.25,
+    "guidance": 0.4
+  }
+}

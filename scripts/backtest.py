@@ -552,6 +552,11 @@ def main():
         help="Skip prediction logging and actuals updates (results JSON still saved)",
     )
     parser.add_argument(
+        "--calibration", type=str, default=None, metavar="JSON",
+        help="Use this calibration file instead of config/calibration.json "
+             "(compare two with scripts.compare_backtests)",
+    )
+    parser.add_argument(
         "--verbose", action="store_true",
         help="Enable debug logging",
     )
@@ -563,6 +568,10 @@ def main():
         format="%(asctime)s [%(name)s] %(levelname)s: %(message)s",
         datefmt="%Y-%m-%d %H:%M:%S",
     )
+
+    if args.calibration:
+        from config.calibration import use_calibration
+        use_calibration(args.calibration)
 
     if args.single:
         parts = args.single.split("/")

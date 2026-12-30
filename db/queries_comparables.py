@@ -5,6 +5,7 @@ All jurisdiction-specific antitrust tables are consolidated into
 aliases preserve the v1 names consumed by ``_row_to_comparable()``
 in ``pipeline/step3_comparables.py`` to minimize downstream changes.
 """
+from datetime import date
 from typing import Optional
 from db.connection import get_pool
 
@@ -138,6 +139,15 @@ D2_COHORT_FILTER = """AND COALESCE(to_jsonb(d) ->> 'outcome_reason', '')
                        AND d.deal_outcome IS DISTINCT FROM 'Closed'))"""
 
 
+def _finished_before(n: int) -> str:
+    """Backtest hygiene: with an ``as_of`` date in parameter *n*, only deals
+    announced and finished before it, i.e. what a prediction made that day
+    could have used.  NULL (production) leaves the cohort unchanged."""
+    return f"""AND (${n}::date IS NULL
+                   OR (d.date_announced < ${n}::date
+                       AND d.actual_completion_date < ${n}::date))"""
+
+
 async def find_deal_by_tickers(acquirer_ticker: str, target_ticker: str) -> Optional[dict]:
     """Find a deal in MARS by acquirer and target tickers."""
     pool = await get_pool()
@@ -155,7 +165,9 @@ async def find_deal_by_tickers(acquirer_ticker: str, target_ticker: str) -> Opti
         return dict(row) if row else None
 
 
-async def get_acquirer_prior_deals(acquirer_name: str, limit: int = 15) -> list[dict]:
+async def get_acquirer_prior_deals(
+    acquirer_name: str, limit: int = 15, as_of: Optional[date] = None,
+) -> list[dict]:
     """Get acquirer's prior completed deals with full regulatory enrichment."""
     pool = await get_pool()
     async with pool.acquire() as conn:
@@ -169,16 +181,17 @@ async def get_acquirer_prior_deals(acquirer_name: str, limit: int = 15) -> list[
               AND d.deal_outcome IN ('Closed', 'Terminated')
               AND COALESCE(d.is_ma_deal, TRUE)
               {D2_COHORT_FILTER}
+              {_finished_before(3)}
             ORDER BY d.date_announced DESC
             LIMIT $2
             """,
-            acquirer_name, limit,
+            acquirer_name, limit, as_of,
         )
         return [dict(r) for r in rows]
 
 
 async def get_target_prior_deals(
-    target_name: str, limit: int = 15,
+    target_name: str, limit: int = 15, as_of: Optional[date] = None,
 ) -> list[dict]:
     """Get prior deals involving this target company.
 
@@ -198,16 +211,18 @@ async def get_target_prior_deals(
               AND d.deal_outcome IN ('Closed', 'Terminated')
               AND COALESCE(d.is_ma_deal, TRUE)
               {D2_COHORT_FILTER}
+              {_finished_before(3)}
             ORDER BY d.date_announced DESC
             LIMIT $2
             """,
-            target_name, limit,
+            target_name, limit, as_of,
         )
         return [dict(r) for r in rows]
 
 
 async def get_sector_comparable_deals(
-    industry: str, lookback_years: int = 5, limit: int = 15
+    industry: str, lookback_years: int = 5, limit: int = 15,
+    as_of: Optional[date] = None,
 ) -> list[dict]:
     """Get recent sector-matched deals with regulatory enrichment."""
     pool = await get_pool()
@@ -219,20 +234,22 @@ async def get_sector_comparable_deals(
             {_REGULATORY_JOINS}
             {_PARTY_ENTITY_JOINS}
             WHERE d.industry = $1
-              AND d.date_announced >= NOW() - ($2 || ' years')::interval
+              AND d.date_announced >= COALESCE($4::date, NOW()) - ($2 || ' years')::interval
               AND d.deal_outcome IN ('Closed', 'Terminated')
               AND COALESCE(d.is_ma_deal, TRUE)
               {D2_COHORT_FILTER}
+              {_finished_before(4)}
             ORDER BY d.date_announced DESC
             LIMIT $3
             """,
-            industry, str(lookback_years), limit,
+            industry, str(lookback_years), limit, as_of,
         )
         return [dict(r) for r in rows]
 
 
 async def get_size_matched_deals(
-    deal_value_usd: float, lookback_years: int = 5, limit: int = 15
+    deal_value_usd: float, lookback_years: int = 5, limit: int = 15,
+    as_of: Optional[date] = None,
 ) -> list[dict]:
     """Get recent size-matched deals (0.33x to 3.0x deal value)."""
     pool = await get_pool()
@@ -246,14 +263,15 @@ async def get_size_matched_deals(
             {_REGULATORY_JOINS}
             {_PARTY_ENTITY_JOINS}
             WHERE d.deal_value_usd BETWEEN $1 AND $2
-              AND d.date_announced >= NOW() - ($3 || ' years')::interval
+              AND d.date_announced >= COALESCE($5::date, NOW()) - ($3 || ' years')::interval
               AND d.deal_outcome IN ('Closed', 'Terminated')
               AND COALESCE(d.is_ma_deal, TRUE)
               {D2_COHORT_FILTER}
+              {_finished_before(5)}
             ORDER BY d.date_announced DESC
             LIMIT $4
             """,
-            low, high, str(lookback_years), limit,
+            low, high, str(lookback_years), limit, as_of,
         )
         return [dict(r) for r in rows]
 
